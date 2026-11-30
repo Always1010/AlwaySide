@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
@@ -17,7 +18,7 @@ internal enum class ScrollStep { STARTED, END, UNAVAILABLE, CHANGED }
 /** Only inspects scroll actions and geometry during a user-initiated capture. */
 @Suppress("DEPRECATION") // Node and window pooling is still in use on older supported releases.
 class ScrollScreenshotGestureService : AccessibilityService() {
-    internal data class Target(val owner: String, val windowId: Int)
+    internal data class AppWindow(val target: ScrollTarget, val bounds: Rect)
     private var active: Page? = null
 
     override fun onServiceConnected() {
@@ -25,8 +26,9 @@ class ScrollScreenshotGestureService : AccessibilityService() {
         connected = this
     }
 
-    internal fun foregroundTarget(): Target? = applicationWindow { window, root ->
-        root.packageName?.toString()?.let { Target(it, window.id) }
+    internal fun foregroundWindow(): AppWindow? = applicationWindow { window, root ->
+        val owner = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return@applicationWindow null
+        AppWindow(ScrollTarget(owner, window.id), Rect().also(window::getBoundsInScreen))
     }
 
     private fun <T> applicationWindow(read: (AccessibilityWindowInfo, AccessibilityNodeInfo) -> T?): T? {
@@ -39,10 +41,24 @@ class ScrollScreenshotGestureService : AccessibilityService() {
                 finally { root.recycle() }
             }
             val apps = visible.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            val window = apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive }
-                ?: apps.firstOrNull() ?: return null
-            val root = window.root ?: return null
-            return try { read(window, root) } finally { root.recycle() }
+            val selected = apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive } ?: apps.singleOrNull()
+            selected?.root?.let { root ->
+                try { if (root.windowId == selected.id && !root.packageName.isNullOrBlank()) return read(selected, root) }
+                finally { root.recycle() }
+            }
+            // Some systems expose the active root before populating the list or its window's root.
+            val root = rootInActiveWindow ?: return null
+            try {
+                val listed = selected ?: visible.firstOrNull { it.id == root.windowId }
+                if (listed != null) return if (listed.id == root.windowId &&
+                    listed.type == AccessibilityWindowInfo.TYPE_APPLICATION) read(listed, root) else null
+                val window = root.window ?: return null
+                try {
+                    if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION || window.id != root.windowId ||
+                        (Build.VERSION.SDK_INT >= 30 && window.displayId != Display.DEFAULT_DISPLAY)) return null
+                    return read(window, root)
+                } finally { window.recycle() }
+            } finally { root.recycle() }
         } catch (_: IllegalStateException) { return null }
         catch (_: SecurityException) { return null }
         finally {
@@ -50,23 +66,21 @@ class ScrollScreenshotGestureService : AccessibilityService() {
         }
     }
 
-    internal fun openPage(target: Target, area: Rect, onLost: () -> Unit): Page? {
+    internal fun openPage(window: AppWindow, area: Rect, onLost: () -> Unit): Page? {
         if (active != null || connected !== this) return null
-        return applicationWindow { window, root ->
-            if (window.id != target.windowId || root.packageName?.toString() != target.owner) return@applicationWindow null
-            val bounds = Rect().also(window::getBoundsInScreen)
-            if (!bounds.intersect(area)) return@applicationWindow null
-            Page(target, bounds, onLost).also { active = it }
-        }
+        val bounds = Rect(window.bounds)
+        if (!bounds.intersect(area)) return null
+        return Page(window.target, bounds, onLost).also { active = it }
     }
 
-    internal inner class Page(val target: Target, val area: Rect, val onLost: () -> Unit) : AutoCloseable {
+    internal inner class Page(val target: ScrollTarget, val area: Rect, val onLost: () -> Unit) : AutoCloseable {
         private var node: AccessibilityNodeInfo? = null
         var lastScrollAt = 0L
             private set
         var reportedEnd = false
             private set
         val current: Boolean get() = active === this && connected === this@ScrollScreenshotGestureService
+        fun isForeground(): Boolean = current && foregroundWindow()?.target == target
 
         fun contentBounds(): Rect? = scroller()?.let { Rect().apply(it::getBoundsInScreen) }
 
@@ -75,7 +89,7 @@ class ScrollScreenshotGestureService : AccessibilityService() {
             catch (_: SecurityException) { ScrollStep.UNAVAILABLE }
 
         private fun turnPage(forward: Boolean): ScrollStep {
-            if (!current || foregroundTarget() != target) return ScrollStep.CHANGED
+            if (!isForeground()) return ScrollStep.CHANGED
             val page = scroller() ?: return ScrollStep.UNAVAILABLE
             val actions = page.actionList
             val down = if (forward) AccessibilityAction.ACTION_SCROLL_DOWN else AccessibilityAction.ACTION_SCROLL_UP
@@ -170,7 +184,7 @@ class ScrollScreenshotGestureService : AccessibilityService() {
                 if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
                     event.windowChanges and (AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
                         AccessibilityEvent.WINDOWS_CHANGE_REMOVED or AccessibilityEvent.WINDOWS_CHANGE_ADDED) == 0) return
-                if (foregroundTarget() != page.target) invalidatePage()
+                if (foregroundWindow()?.target != page.target) invalidatePage()
             }
         }
     }

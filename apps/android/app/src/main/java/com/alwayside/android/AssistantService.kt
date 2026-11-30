@@ -72,11 +72,6 @@ class AssistantService : Service() {
     private enum class ScreenshotMode(val action: String) {
         SCREEN(AssistantActions.SCREEN), CROP(AssistantActions.CROP), SCROLL(AssistantActions.SCROLL),
     }
-    private data class ScrollRequest(
-        val gestures: ScrollScreenshotGestureService,
-        val target: ScrollScreenshotGestureService.Target,
-        val area: Rect,
-    )
     private var recorder: PlaybackRecorder? = null
     private var pendingRecordingStart: Runnable? = null
     private var recordingStartAt = 0L
@@ -86,7 +81,7 @@ class AssistantService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             // A delay must not survive sleep and unexpectedly start recording on wake.
             if (intent?.action == Intent.ACTION_SCREEN_OFF && pendingRecordingStart != null) cancelRecording(false)
-            if (intent?.action == Intent.ACTION_SCREEN_OFF && scrollPage != null) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && (scrollOverlay != null || (gathering && captureOwner == null))) {
                 val owner = captureOwner
                 captureEpoch++
                 restoreAfterCapture()
@@ -593,7 +588,7 @@ class AssistantService : Service() {
         catch (_: RuntimeException) { toast("悬浮权限不可用，请从应用重新开启"); stopSelf() }
     }
     private fun dispatchAction(action: String) {
-        if (!alive || AssistantPreview.overlays.active) return
+        if (!alive || AssistantPreview.overlays.active || gathering) return
         removeMenu()
         when (action) {
             AssistantActions.SCREEN -> captureNew(ScreenshotMode.SCREEN)
@@ -1223,109 +1218,157 @@ class AssistantService : Service() {
         else submit()
     }
     private fun captureNew(mode: ScreenshotMode, expectedScrollOwner: String? = null) {
-        if (!alive || AssistantPreview.overlays.active || selector != null) return
+        if (!alive || AssistantPreview.overlays.active || selector != null || requestingConsent) return
         if (recordingActive) { toast("请先完成或取消录音"); return }
         if (gathering) { toast("正在取得画面，请稍候"); return }
-        val scroll = if (mode == ScreenshotMode.SCROLL) {
-            val gestures = ScrollScreenshotGestureService.connected ?: run { showScrollPermission(); return }
-            val target = gestures.foregroundTarget()
-            if (target == null || (expectedScrollOwner != null && target.owner != expectedScrollOwner)) {
-                toast("请返回要截屏的页面，再点滚动截屏")
-                return
-            }
-            ScrollRequest(gestures, target, scrollScreenArea())
-        } else null
+        if (mode == ScreenshotMode.SCROLL) {
+            startScrollRequest(expectedScrollOwner)
+            return
+        }
         if (frames == null) {
-            if (scroll == null) requestCaptureConsent(mode.action)
-            else requestCaptureConsent(mode.action) { afterCaptureOverlayChange { captureNew(mode, scroll.target.owner) } }
+            requestCaptureConsent(mode.action)
             return
         }
         val node = fresh("photo")
-        capture(node, mode, reuse = false, scroll = scroll) { showPrepared(node, config.autoAsk("photo")) }
+        capture(node, mode, reuse = false) { showPrepared(node, config.autoAsk("photo")) }
     }
     private fun capture(
-        node: FloatingConversation, mode: ScreenshotMode, reuse: Boolean, scroll: ScrollRequest? = null, after: () -> Unit,
+        node: FloatingConversation, mode: ScreenshotMode, reuse: Boolean, after: () -> Unit,
     ) {
         if(!alive || AssistantPreview.overlays.active || gathering || node.detached || nodes[node.kind]!==node)return
         val source = frames ?: run {
-            requestCaptureConsent(mode.action) { capture(node, mode, reuse, scroll, after) }
+            requestCaptureConsent(mode.action) { capture(node, mode, reuse, after) }
             return
         }
         val oldBounds=if(reuse)node.bounds else null;val oldSize=node.sourceSize;val oldRotation=node.rotation
         val rotation=screenRotation();val id=++captureEpoch
         if (!beginCapture(node)) { if (!reuse) closeWindow(node); return }
-        val requestFrame: () -> Unit = request@{
-            if (!alive || captureEpoch != id) return@request
-            source.snapshot(System.nanoTime()) { result ->
-                if (!alive || captureEpoch != id || node.detached || nodes[node.kind] !== node) {
-                    result.getOrNull()?.bitmap?.recycle()
-                    return@snapshot
-                }
-                result.fold(onSuccess = { frame ->
-                    if (screenRotation() != rotation ||
-                        (oldBounds != null && (oldSize != (frame.bitmap.width to frame.bitmap.height) || oldRotation != rotation))) {
-                        frame.bitmap.recycle()
-                        restoreAfterCapture()
-                        toast("屏幕尺寸或方向已变化，请重新截屏")
-                        if (reuse) showWindow(node) else closeWindow(node)
-                        return@fold
-                    }
-                    if (!reuse) { node.bounds = null; node.sourceSize = null; node.rotation = null }
-                    when (mode) {
-                        ScreenshotMode.SCROLL -> startScrollCapture(node, frame, source, id, rotation)
-                        ScreenshotMode.CROP -> {
-                            restoreAfterCapture()
-                            showCrop(node, frame, rotation)
-                        }
-                        ScreenshotMode.SCREEN -> {
-                            restoreAfterCapture()
-                            node.frame = if (oldBounds == null) frame else frame.copy(bitmap = frame.bitmap.crop(oldBounds))
-                            if (node.frame?.bitmap !== frame.bitmap) frame.bitmap.recycle()
-                            node.sourceImage?.setImageBitmap(node.frame?.bitmap)
-                            after()
-                        }
-                    }
-                }, onFailure = {
+        afterCaptureOverlayChange {
+            readCaptureFrame(node, source, id, reuse) { frame ->
+                if (screenRotation() != rotation ||
+                    (oldBounds != null && (oldSize != (frame.bitmap.width to frame.bitmap.height) || oldRotation != rotation))) {
+                    frame.bitmap.recycle()
                     restoreAfterCapture()
-                    toast(it.message ?: "取图失败，请重试")
+                    toast("屏幕尺寸或方向已变化，请重新截屏")
                     if (reuse) showWindow(node) else closeWindow(node)
-                })
+                    return@readCaptureFrame
+                }
+                if (!reuse) { node.bounds = null; node.sourceSize = null; node.rotation = null }
+                restoreAfterCapture()
+                if (mode == ScreenshotMode.CROP) showCrop(node, frame, rotation)
+                else {
+                    node.frame = if (oldBounds == null) frame else frame.copy(bitmap = frame.bitmap.crop(oldBounds))
+                    if (node.frame?.bitmap !== frame.bitmap) frame.bitmap.recycle()
+                    node.sourceImage?.setImageBitmap(node.frame?.bitmap)
+                    after()
+                }
             }
         }
-        if (scroll == null) afterCaptureOverlayChange(requestFrame)
-        else prepareScrollPage(scroll, node, id, requestFrame)
     }
 
-    private fun prepareScrollPage(scroll: ScrollRequest, node: FloatingConversation, id: Int, requestFrame: () -> Unit) {
+    private fun readCaptureFrame(
+        node: FloatingConversation, source: FrameSource, id: Int, reuse: Boolean = false, onFrame: (CapturedFrame) -> Unit,
+    ) {
+        if (!alive || captureEpoch != id) return
+        source.snapshot(System.nanoTime()) { result ->
+            if (!alive || captureEpoch != id || node.detached || nodes[node.kind] !== node) {
+                result.getOrNull()?.bitmap?.recycle()
+                return@snapshot
+            }
+            result.fold(onSuccess = onFrame, onFailure = {
+                restoreAfterCapture()
+                toast(it.message ?: "取图失败，请重试")
+                if (reuse) showWindow(node) else closeWindow(node)
+            })
+        }
+    }
+
+    private fun startScrollRequest(expectedOwner: String?) {
+        val gestures = ScrollScreenshotGestureService.connected ?: run { showScrollPermission(); return }
+        val area = scrollScreenArea()
+        val source = frames
+        val id = ++captureEpoch
+        // Android requires a visible overlay to launch the permission activity from this service.
+        if (!beginCapture(null, keepBubble = source == null)) return
+        fun stop(message: String) {
+            restoreAfterCapture()
+            toast(message)
+        }
+        awaitScrollWindow(gestures, area, expectedOwner, id, ::stop) { window ->
+            if (source == null) {
+                restoreAfterCapture()
+                val owner = window.target.owner
+                requestCaptureConsent(AssistantActions.SCROLL) { captureNew(ScreenshotMode.SCROLL, owner) }
+            } else {
+                val node = fresh("photo")
+                captureOwner = node
+                val rotation = screenRotation()
+                prepareScrollPage(gestures, window.target, area, node, id) {
+                    readCaptureFrame(node, source, id) { frame -> startScrollCapture(node, frame, source, id, rotation) }
+                }
+            }
+        }
+    }
+
+    private fun awaitScrollWindow(
+        gestures: ScrollScreenshotGestureService, area: Rect, expectedOwner: String?, id: Int,
+        onFailure: (String) -> Unit, onReady: (ScrollScreenshotGestureService.AppWindow) -> Unit,
+    ) {
+        val wait = ScrollTargetWait(expectedOwner, SystemClock.uptimeMillis())
+        fun checkWindow() {
+            if (!alive || captureEpoch != id || !gathering) return
+            if (ScrollScreenshotGestureService.connected !== gestures) return onFailure("滚动截屏无障碍服务已断开")
+            if (!getSystemService(PowerManager::class.java).isInteractive ||
+                getSystemService(KeyguardManager::class.java).isKeyguardLocked) return onFailure("屏幕已锁定，滚动截屏已取消")
+            val window = gestures.foregroundWindow()?.takeIf { Rect.intersects(it.bounds, area) }
+            when (wait.observe(window?.target, SystemClock.uptimeMillis())) {
+                ScrollTargetWait.Result.WAIT -> main.postDelayed(::checkWindow, ScrollTargetWait.POLL_MS)
+                ScrollTargetWait.Result.OTHER_APP -> onFailure("前台应用已切换，本次未截屏")
+                ScrollTargetWait.Result.UNAVAILABLE -> onFailure("无法识别当前应用窗口，本次未截屏")
+                ScrollTargetWait.Result.READY -> onReady(checkNotNull(window))
+            }
+        }
+        afterCaptureOverlayChange(::checkWindow)
+    }
+
+    private fun prepareScrollPage(
+        gestures: ScrollScreenshotGestureService, target: ScrollTarget, area: Rect,
+        node: FloatingConversation, id: Int, requestFrame: () -> Unit,
+    ) {
         fun abort(message: String) {
             captureEpoch++
             restoreAfterCapture()
             closeWindow(node)
             toast(message)
         }
-        val page = runCatching { scroll.gestures.openPage(scroll.target, scroll.area) {
-            if (captureEpoch == id) {
-                val capture = scrollCapture
-                if (capture == null) abort("页面已切换，请重新开始滚动截屏") else capture.targetLost()
-            }
-        } }.getOrNull() ?: return abort("无法取得当前页面，请返回要截屏的页面重试")
-        scrollPage = page
         var waitingForHint = true
         fun firstFrame() {
             if (!waitingForHint || !alive || captureEpoch != id) return
             waitingForHint = false
             scrollOverlay?.clearNotice()
-            afterCaptureOverlayChange(requestFrame)
+            // Mounting the stop control also changes the accessibility window list.
+            awaitScrollWindow(gestures, area, target.owner, id, ::abort) { window ->
+                if (window.target != target) return@awaitScrollWindow abort("页面已切换，本次未截屏")
+                scrollPage = gestures.openPage(window, area) {
+                    if (captureEpoch == id) {
+                        val capture = scrollCapture
+                        if (capture == null) abort("页面已切换，本次未截屏") else capture.targetLost()
+                    }
+                } ?: return@awaitScrollWindow abort("无法在当前窗口开始滚动截屏")
+                requestFrame()
+            }
         }
-        val overlay = ScrollCaptureOverlay(scroll.gestures, uiContext) { scrollCapture?.stop() ?: firstFrame() }
+        val overlay = ScrollCaptureOverlay(gestures, uiContext) { scrollCapture?.stop() ?: firstFrame() }
         scrollOverlay = overlay
         try { overlay.attach() } catch (_: RuntimeException) { return abort("无法打开滚动截屏控制") }
         // Only the hint is removed. The transparent touch receiver stays attached for every frame.
         main.postDelayed(::firstFrame, 750)
     }
 
-    private fun beginCapture(node: FloatingConversation): Boolean {
-        gathering=true;captureOwner=node;removeMenu();removeBubble();removeSelector()
+    private fun beginCapture(node: FloatingConversation?, keepBubble: Boolean = false): Boolean {
+        gathering=true;captureOwner=node;removeMenu()
+        if (!keepBubble) removeBubble()
+        removeSelector()
         // Detach the actual overlay windows, including their surface/shadow and IME owner.
         // INVISIBLE only hides view content and can leave a composed window on vendor systems.
         val shown=nodes.values.mapNotNull { visible ->
@@ -1473,7 +1516,7 @@ class AssistantService : Service() {
         }
         val page = scrollPage ?: return fail("页面已切换，请重新开始滚动截屏")
         val overlay = scrollOverlay ?: return fail("无法打开滚动截屏控制")
-        if (!page.current || screenRotation() != rotation || screenSize() != size)
+        if (!page.isForeground() || screenRotation() != rotation || screenSize() != size)
             return fail("画面已变化，请重新截屏")
         val area = Rect(page.area)
         if (!area.intersect(0, 0, size.first, size.second) || area.width() < 2 || area.height() < dp(80))
