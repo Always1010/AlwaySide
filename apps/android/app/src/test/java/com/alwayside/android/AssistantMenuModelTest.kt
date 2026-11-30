@@ -51,6 +51,17 @@ class AssistantMenuModelTest {
         assertFalse(empty.useDefaultQuestion)
     }
 
+    @Test fun scrollCaptureExtendsOnlyThePreviousDefaultLayout() {
+        val previous = AssistantMenuAction.defaults.filterNot { it == AssistantMenuAction.SCROLL }
+        val saved = AssistantMenuAction.encode(previous)
+        assertEquals(listOf(AssistantMenuAction.SCREEN, AssistantMenuAction.CROP, AssistantMenuAction.SCROLL),
+            AssistantMenuAction.decode(saved, addScrollToPreviousDefaults = true).take(3))
+        assertEquals(previous, AssistantMenuAction.decode(saved))
+        assertEquals(listOf(AssistantMenuAction.CROP, AssistantMenuAction.AUDIO),
+            AssistantMenuAction.decode("CROP,AUDIO", addScrollToPreviousDefaults = true))
+        assertEquals(emptyList<AssistantMenuAction>(), AssistantMenuAction.decode("", addScrollToPreviousDefaults = true))
+    }
+
     @Test fun movingInEitherDirectionPreservesAllOtherToolsAndHiddenChoices() {
         val original = listOf(AssistantMenuAction.CROP, AssistantMenuAction.SCREEN, AssistantMenuAction.AUDIO)
         val moved = AssistantMenuAction.move(original, AssistantMenuAction.CROP, AssistantMenuAction.AUDIO)

@@ -117,7 +117,7 @@ internal class SubtitleOverlayController private constructor(private val context
             previousAvailability = available
             player.refreshMediaControls()
         }
-        if (!state.shouldShow(owner, enabled && permission, !bundle?.cues.isNullOrEmpty(),
+        if (captureSuspended || !state.shouldShow(owner, enabled && permission, !bundle?.cues.isNullOrEmpty(),
                 original, screenOn && unlocked)) { hide(); return }
         try {
             val created = window == null
@@ -183,6 +183,12 @@ internal class SubtitleOverlayController private constructor(private val context
 
     companion object {
         private var instance: SubtitleOverlayController? = null
+        private var captureSuspended = false
+        fun suspendForCapture(suspended: Boolean) {
+            if (captureSuspended == suspended) return
+            captureSuspended = suspended
+            instance?.sync()
+        }
         val tracking: Boolean get() = instance?.window != null
         private fun get(context: Context): SubtitleOverlayController = instance ?:
             SubtitleOverlayController(context.applicationContext).also { instance = it }

@@ -17,6 +17,7 @@ import android.widget.*
 import androidx.appcompat.widget.PopupMenu
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,6 +39,7 @@ class AssistantService : Service() {
     private var config = InteractionConfig()
     private val nodes = linkedMapOf<String, FloatingConversation>()
     private val mediaWorker = Executors.newSingleThreadExecutor()
+    private val scrollWorker = Executors.newSingleThreadExecutor()
     private val recordingGate = RecordingGate()
     private var alive = true
     private var bubble: FrameLayout? = null
@@ -57,12 +59,24 @@ class AssistantService : Service() {
         }
     }
     private var selector: View? = null
+    private var scrollPermissionDialog: androidx.appcompat.app.AlertDialog? = null
+    private var scrollCapture: ScrollScreenshotCapture? = null
+    private var scrollOverlay: ScrollCaptureOverlay? = null
+    private var scrollPage: ScrollScreenshotGestureService.Page? = null
     private var projection: MediaProjection? = null
     private var frames: FrameSource? = null
     private var gathering = false
     private var captureEpoch = 0
     private var captureOwner: FloatingConversation? = null
     private var restoreCaptureWindows: (() -> Unit)? = null
+    private enum class ScreenshotMode(val action: String) {
+        SCREEN(AssistantActions.SCREEN), CROP(AssistantActions.CROP), SCROLL(AssistantActions.SCROLL),
+    }
+    private data class ScrollRequest(
+        val gestures: ScrollScreenshotGestureService,
+        val target: ScrollScreenshotGestureService.Target,
+        val area: Rect,
+    )
     private var recorder: PlaybackRecorder? = null
     private var pendingRecordingStart: Runnable? = null
     private var recordingStartAt = 0L
@@ -72,6 +86,12 @@ class AssistantService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             // A delay must not survive sleep and unexpectedly start recording on wake.
             if (intent?.action == Intent.ACTION_SCREEN_OFF && pendingRecordingStart != null) cancelRecording(false)
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && scrollPage != null) {
+                val owner = captureOwner
+                captureEpoch++
+                restoreAfterCapture()
+                owner?.let(::closeWindow)
+            }
         }
     }
     private var finishingAudio = false
@@ -198,7 +218,7 @@ class AssistantService : Service() {
         var readingBar: ReadingBar? = null
         var readingPresentation: AssistantWindowViews? = null
         var readingImageDialog: androidx.appcompat.app.AlertDialog? = null
-        var imageReadingBound = false
+        var imagePreviewBound = false
         init {
             chat = ChatSession(this@AssistantService) { refresh(this) }
             chat.newConversation(saved, kind)
@@ -273,7 +293,7 @@ class AssistantService : Service() {
             showBubble()
             val requestedAction=if(permissionRequest!=null)intent?.getStringExtra("requestedAction") else null
             val continuation=permissionRequest?.continuation
-            if(requestedAction in setOf(AssistantActions.SCREEN,AssistantActions.CROP,AssistantActions.AUDIO,AssistantActions.START_AUDIO)) {
+            if(requestedAction in AssistantActions.captureActions) {
                 // The permission bridge delivers only as it leaves, with its close animation disabled.
                 // A screenshot additionally waits for two compositor frames before sampling a fresh frame.
                 main.post { if(alive) { if(continuation!=null)continuation() else dispatchAction(requestedAction!!) } }
@@ -328,7 +348,12 @@ class AssistantService : Service() {
         menuBlurListener=null
         remove(menu);menu=null
     }
-    private fun removeSelector() { remove(selector); selector = null }
+    private fun removeSelector() {
+        scrollPermissionDialog?.dismiss()
+        scrollPermissionDialog = null
+        remove(selector)
+        selector = null
+    }
     private fun installOverlayBack(view:View,onBack:()->Unit) {
         view.isFocusableInTouchMode=true
         view.setOnKeyListener { _,key,event ->
@@ -453,6 +478,9 @@ class AssistantService : Service() {
         // Invalidate pending real capture/consent and touch callbacks before displaying a simulation.
         capturePermissionGate.cancel(); captureEpoch++
         frames?.cancelSnapshot()
+        releaseScrollCapture()
+        SubtitleOverlayController.suspendForCapture(false)
+        scrollPermissionDialog?.dismiss()
         cancelPendingRecordingStart()
         gathering = false; captureOwner = null; restoreCaptureWindows = null
         removeMenu(); removeBubble()
@@ -568,8 +596,9 @@ class AssistantService : Service() {
         if (!alive || AssistantPreview.overlays.active) return
         removeMenu()
         when (action) {
-            AssistantActions.SCREEN -> captureNew(false)
-            AssistantActions.CROP -> captureNew(true)
+            AssistantActions.SCREEN -> captureNew(ScreenshotMode.SCREEN)
+            AssistantActions.CROP -> captureNew(ScreenshotMode.CROP)
+            AssistantActions.SCROLL -> captureNew(ScreenshotMode.SCROLL)
             AssistantActions.AUDIO -> if (recordingActive) finishRecording(false) else startRecording()
             AssistantActions.START_AUDIO -> if (recorder == null) startRecording() else toast("已经在录音中")
             AssistantActions.END_AUDIO -> if (recordingActive) finishRecording(false) else toast("当前没有录音")
@@ -623,10 +652,11 @@ class AssistantService : Service() {
             onDefaultQuestionChanged={saveMenuConfig(config.copy(useDefaultQuestion=it))}) { action ->
             removeMenu()
             when(action) {
-                AssistantMenuAction.SCREEN -> captureNew(false)
+                AssistantMenuAction.SCREEN -> captureNew(ScreenshotMode.SCREEN)
                 AssistantMenuAction.AUDIO -> if(recordingActive)finishRecording(false) else startRecording()
                 AssistantMenuAction.CANCEL_AUDIO -> cancelRecording(true)
-                AssistantMenuAction.CROP -> captureNew(true)
+                AssistantMenuAction.CROP -> captureNew(ScreenshotMode.CROP)
+                AssistantMenuAction.SCROLL -> captureNew(ScreenshotMode.SCROLL)
                 AssistantMenuAction.LAST -> dispatchAction(AssistantActions.LAST)
                 AssistantMenuAction.PLAY -> playClip()
                 AssistantMenuAction.HISTORY -> openApplication(AppPage.HISTORY)
@@ -718,8 +748,9 @@ class AssistantService : Service() {
             if (saved.kind == "photo") {
                 runCatching { ConversationMediaStore(this).loadImages(saved.id) }
                     .onSuccess { (original, current) ->
-                        node.originalFrame = original?.let { CapturedFrame(it, 0L) }
-                        node.frame = if (current === original) node.originalFrame else current?.let { CapturedFrame(it, 0L) }
+                        fun restoredFrame(bitmap: Bitmap) = CapturedFrame(bitmap, 0L, scrolling = bitmap.height > ScreenshotLimits.SINGLE_IMAGE_EDGE)
+                        node.originalFrame = original?.let(::restoredFrame)
+                        node.frame = if (current === original) node.originalFrame else current?.let(::restoredFrame)
                     }.onFailure { toast("历史图片暂不可读") }
                 node.imageMode = if (node.frame == null) 2 else 0
             }
@@ -763,7 +794,7 @@ class AssistantService : Service() {
         node.input=null;node.send=null;node.cancel=null;node.retry=null;node.copy=null;node.discard=null;node.pin=null;node.favorite=null;node.imageChoice=null;node.search=null;node.scroll=null;node.content=null
         node.composer=null;node.composerToggle=null
         node.readingBar=null;node.readingPresentation=null
-        node.imageReadingBound=false
+        node.imagePreviewBound=false
         playback.setVisible(node, null, false, retaining = !stopAudio)
     }
     private fun icon(resource: Int, description: String, run: () -> Unit) = uiContext.iconButton(resource,description,run)
@@ -835,7 +866,13 @@ class AssistantService : Service() {
             tag="audio_subtitles"
             visibility=if(subtitlePreferences.anyEnabled())View.VISIBLE else View.GONE
         },LinearLayout.LayoutParams(dp(40),dp(40)).apply { gravity=Gravity.END })
-        node.sourceImage=ImageView(uiContext).apply { scaleType=ImageView.ScaleType.FIT_CENTER;visibility=View.GONE;accessible("本次截图预览");node.frame?.let{setImageBitmap(it.bitmap)} }.also{sourceContent.addView(it,LinearLayout.LayoutParams(-1,dp(110)))}
+        node.sourceImage=ImageView(uiContext).apply {
+            scaleType=ImageView.ScaleType.FIT_CENTER;visibility=View.GONE;accessible("本次截图预览")
+            node.frame?.let {
+                setImageBitmap(it.bitmap)
+                if (it.bitmap.height > 4096) setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            }
+        }.also{sourceContent.addView(it,LinearLayout.LayoutParams(-1,dp(110)))}
         node.transcript=uiContext.label("",12f,true).apply { visibility=View.GONE;enableTextActions();setLineSpacing(0f,1.3f);setPadding(0,dp(8),0,dp(8)) }.also{sourceContent.addView(it)}
         if(node.kind=="audio")node.transcriptCopy=icon(R.drawable.ic_copy,"复制转写原文") {
             val text=node.chat.transcript
@@ -853,7 +890,10 @@ class AssistantService : Service() {
             text=choices[node.imageMode];accessible("图片上下文：${choices[node.imageMode]}，点按选择")
             setOnClickListener { anchor ->
                 PopupMenu(uiContext,anchor).apply {
-                    choices.forEachIndexed { index,label -> menu.add(0,index,index,label).apply { isCheckable=true;isChecked=index==node.imageMode } }
+                    choices.forEachIndexed { index,label ->
+                        if (index != 1 || node.frame?.scrolling != true)
+                            menu.add(0,index,index,label).apply { isCheckable=true;isChecked=index==node.imageMode }
+                    }
                     setOnMenuItemClickListener { item ->
                         node.imageMode=item.itemId;text=choices[item.itemId]
                         accessible("图片上下文：${choices[item.itemId]}，点按选择");true
@@ -989,15 +1029,16 @@ class AssistantService : Service() {
         if(!alive||node.detached)return
         node.readingPresentation?.sourceContent?.findViewWithTag<View>("audio_subtitles")?.visibility=
             if(subtitlePreferences.anyEnabled()&&!node.awaitingAudioApproval)View.VISIBLE else View.GONE
-        val imageReadingEnabled=preferences.load().imagePointReading
-        if(node.sourceImage!=null && node.imageReadingBound!=imageReadingEnabled)node.sourceImage?.apply {
-            node.imageReadingBound=imageReadingEnabled
-            if(imageReadingEnabled) {
-                accessible("截图预览，点按打开图片点读")
+        val canOpenImage = preferences.load().imagePointReading || node.frame?.scrolling == true
+        if(node.sourceImage!=null && node.imagePreviewBound!=canOpenImage)node.sourceImage?.apply {
+            node.imagePreviewBound=canOpenImage
+            if(canOpenImage) {
+                accessible("截图预览，点按放大")
                 setOnClickListener {
-                    if(preferences.load().imagePointReading)node.frame?.bitmap?.let { bitmap ->
+                    node.frame?.takeIf { it.scrolling || preferences.load().imagePointReading }?.let { frame ->
                         node.readingImageDialog?.dismiss()
-                        node.readingImageDialog=showImagePointReading(uiContext,bitmap,node.chat.conversationId,overlay=true)
+                        node.readingImageDialog=showImagePointReading(uiContext,frame.bitmap,node.chat.conversationId,
+                            overlay=true,fitWidth=frame.scrolling)
                     }
                 }
             } else {
@@ -1098,7 +1139,16 @@ class AssistantService : Service() {
         }
         while(container.childCount>visible.size)container.removeViewAt(container.childCount-1)
     }
-    private fun imageDescription(node:FloatingConversation):String{val f=node.frame?:return "无可用截图";if(f.capturedAt==0L)return "历史截图";return "${if(node.bounds!=null)"选区" else "截图"} ${SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(Date(f.capturedAt))}"}
+    private fun imageDescription(node: FloatingConversation): String {
+        val frame = node.frame ?: return "无可用截图"
+        val title = when {
+            frame.scrolling -> "滚动截屏"
+            node.bounds != null -> "选区"
+            else -> "截图"
+        }
+        if (frame.capturedAt == 0L) return "历史$title"
+        return "$title ${SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(frame.capturedAt))}"
+    }
     private fun archivePrepared(node:FloatingConversation){
         node.clip?.file?.let { StorageRuntime.get(this).register(it, "temporary", node.chat.conversationId) }
         val audio = node.kind == "audio"
@@ -1138,8 +1188,8 @@ class AssistantService : Service() {
     private fun persistImage(node: FloatingConversation) {
         val frame = node.frame ?: return
         val original = node.originalFrame ?: frame.also { node.originalFrame = it }
-        ConversationMediaStore(this).archiveSubmittedImages(node.chat.conversationId, original.bitmap, frame.bitmap, mediaWorker) {
-            error -> main.post { if (alive) toast("回答可继续，但图片未保存：${error.message ?: "存储失败"}") }
+        ConversationMediaStore(this).archiveSubmittedImages(node.chat.conversationId, original.bitmap, frame.bitmap, mediaWorker, scrolling = frame.scrolling) { error ->
+            main.post { if (alive) toast("回答可继续，但图片未保存：${error.message ?: "存储失败"}") }
         }
     }
     private fun showPrepared(node:FloatingConversation,autoAsk:Boolean) {
@@ -1165,22 +1215,116 @@ class AssistantService : Service() {
             if(node.detached||node.discarding||nodes[node.kind]!==node)return@submit
             val image=if(node.kind=="photo"&&node.imageMode!=2)node.frame?.bitmap else null
             val evidence=when(node.kind){"photo"->if(image!=null)imageDescription(node) else "仅文字上下文";"audio"->"内部录音 ${String.format(Locale.getDefault(),"%.1f",node.clip?.seconds ?: 0f)} 秒 · 不附图";else->"选中文字与本段上下文"}
-            try{node.chat.submit(c,text,image,evidence,if(node.kind=="audio"&&node.chat.transcript.isBlank())node.clip?.file else null,useDefaultAudioOutput=useDefaultAudioOutput);node.draft="";node.input?.setText("");persistImage(node);refresh(node)}catch(e:Exception){node.chat.reportSubmissionFailure(e)}
+            try{node.chat.submit(c,text,image,evidence,if(node.kind=="audio"&&node.chat.transcript.isBlank())node.clip?.file else null,
+                useDefaultAudioOutput=useDefaultAudioOutput,scrollingImage=node.frame?.scrolling==true);node.draft="";node.input?.setText("");persistImage(node);refresh(node)}catch(e:Exception){node.chat.reportSubmissionFailure(e)}
         }
-        if(node.kind=="photo"&&node.imageMode==1)capture(node,false,true){submit()} else submit()
+        if (node.kind == "photo" && node.imageMode == 1)
+            capture(node, ScreenshotMode.SCREEN, reuse = true) { submit() }
+        else submit()
     }
-    private fun captureNew(crop:Boolean){
-        if (AssistantPreview.overlays.active) return
-        if(recordingActive){toast("请先完成或取消录音");return}
-        if(gathering){toast("正在取得画面，请稍候");return}
-        if(frames==null){requestCaptureConsent(if(crop)AssistantActions.CROP else AssistantActions.SCREEN);return}
-        val node=fresh("photo");capture(node,crop,false){showPrepared(node,config.autoAsk("photo"))}
+    private fun captureNew(mode: ScreenshotMode, expectedScrollOwner: String? = null) {
+        if (!alive || AssistantPreview.overlays.active || selector != null) return
+        if (recordingActive) { toast("请先完成或取消录音"); return }
+        if (gathering) { toast("正在取得画面，请稍候"); return }
+        val scroll = if (mode == ScreenshotMode.SCROLL) {
+            val gestures = ScrollScreenshotGestureService.connected ?: run { showScrollPermission(); return }
+            val target = gestures.foregroundTarget()
+            if (target == null || (expectedScrollOwner != null && target.owner != expectedScrollOwner)) {
+                toast("请返回要截屏的页面，再点滚动截屏")
+                return
+            }
+            ScrollRequest(gestures, target, scrollScreenArea())
+        } else null
+        if (frames == null) {
+            if (scroll == null) requestCaptureConsent(mode.action)
+            else requestCaptureConsent(mode.action) { afterCaptureOverlayChange { captureNew(mode, scroll.target.owner) } }
+            return
+        }
+        val node = fresh("photo")
+        capture(node, mode, reuse = false, scroll = scroll) { showPrepared(node, config.autoAsk("photo")) }
     }
-    private fun capture(node:FloatingConversation,crop:Boolean,reuse:Boolean,after:()->Unit){
+    private fun capture(
+        node: FloatingConversation, mode: ScreenshotMode, reuse: Boolean, scroll: ScrollRequest? = null, after: () -> Unit,
+    ) {
         if(!alive || AssistantPreview.overlays.active || gathering || node.detached || nodes[node.kind]!==node)return
-        val source=frames?:run{requestCaptureConsent(AssistantActions.SCREEN){capture(node,crop,reuse,after)};return}
+        val source = frames ?: run {
+            requestCaptureConsent(mode.action) { capture(node, mode, reuse, scroll, after) }
+            return
+        }
         val oldBounds=if(reuse)node.bounds else null;val oldSize=node.sourceSize;val oldRotation=node.rotation
         val rotation=screenRotation();val id=++captureEpoch
+        if (!beginCapture(node)) { if (!reuse) closeWindow(node); return }
+        val requestFrame: () -> Unit = request@{
+            if (!alive || captureEpoch != id) return@request
+            source.snapshot(System.nanoTime()) { result ->
+                if (!alive || captureEpoch != id || node.detached || nodes[node.kind] !== node) {
+                    result.getOrNull()?.bitmap?.recycle()
+                    return@snapshot
+                }
+                result.fold(onSuccess = { frame ->
+                    if (screenRotation() != rotation ||
+                        (oldBounds != null && (oldSize != (frame.bitmap.width to frame.bitmap.height) || oldRotation != rotation))) {
+                        frame.bitmap.recycle()
+                        restoreAfterCapture()
+                        toast("屏幕尺寸或方向已变化，请重新截屏")
+                        if (reuse) showWindow(node) else closeWindow(node)
+                        return@fold
+                    }
+                    if (!reuse) { node.bounds = null; node.sourceSize = null; node.rotation = null }
+                    when (mode) {
+                        ScreenshotMode.SCROLL -> startScrollCapture(node, frame, source, id, rotation)
+                        ScreenshotMode.CROP -> {
+                            restoreAfterCapture()
+                            showCrop(node, frame, rotation)
+                        }
+                        ScreenshotMode.SCREEN -> {
+                            restoreAfterCapture()
+                            node.frame = if (oldBounds == null) frame else frame.copy(bitmap = frame.bitmap.crop(oldBounds))
+                            if (node.frame?.bitmap !== frame.bitmap) frame.bitmap.recycle()
+                            node.sourceImage?.setImageBitmap(node.frame?.bitmap)
+                            after()
+                        }
+                    }
+                }, onFailure = {
+                    restoreAfterCapture()
+                    toast(it.message ?: "取图失败，请重试")
+                    if (reuse) showWindow(node) else closeWindow(node)
+                })
+            }
+        }
+        if (scroll == null) afterCaptureOverlayChange(requestFrame)
+        else prepareScrollPage(scroll, node, id, requestFrame)
+    }
+
+    private fun prepareScrollPage(scroll: ScrollRequest, node: FloatingConversation, id: Int, requestFrame: () -> Unit) {
+        fun abort(message: String) {
+            captureEpoch++
+            restoreAfterCapture()
+            closeWindow(node)
+            toast(message)
+        }
+        val page = runCatching { scroll.gestures.openPage(scroll.target, scroll.area) {
+            if (captureEpoch == id) {
+                val capture = scrollCapture
+                if (capture == null) abort("页面已切换，请重新开始滚动截屏") else capture.targetLost()
+            }
+        } }.getOrNull() ?: return abort("无法取得当前页面，请返回要截屏的页面重试")
+        scrollPage = page
+        var waitingForHint = true
+        fun firstFrame() {
+            if (!waitingForHint || !alive || captureEpoch != id) return
+            waitingForHint = false
+            scrollOverlay?.clearNotice()
+            afterCaptureOverlayChange(requestFrame)
+        }
+        val overlay = ScrollCaptureOverlay(scroll.gestures, uiContext) { scrollCapture?.stop() ?: firstFrame() }
+        scrollOverlay = overlay
+        try { overlay.attach() } catch (_: RuntimeException) { return abort("无法打开滚动截屏控制") }
+        // Only the hint is removed. The transparent touch receiver stays attached for every frame.
+        main.postDelayed(::firstFrame, 750)
+    }
+
+    private fun beginCapture(node: FloatingConversation): Boolean {
         gathering=true;captureOwner=node;removeMenu();removeBubble();removeSelector()
         // Detach the actual overlay windows, including their surface/shadow and IME owner.
         // INVISIBLE only hides view content and can leave a composed window on vendor systems.
@@ -1200,42 +1344,46 @@ class AssistantService : Service() {
             }
         }
         try {
+            SubtitleOverlayController.suspendForCapture(true)
             shown.forEach { (_,root,_) ->
                 getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken,0)
                 root.clearFocus()
                 root.detach()
             }
         } catch(_:RuntimeException) {
-            restoreAfterCapture();toast("无法暂时收起小窗，截图未发送，请重试");return
+            restoreAfterCapture();toast("无法暂时收起小窗，截图未发送，请重试");return false
         }
-        Choreographer.getInstance().postFrameCallback{Choreographer.getInstance().postFrameCallback{
-            // Window removal and the system dim/blur layer must settle before the fresh-frame boundary.
-            main.postDelayed({
-                if(!alive||captureEpoch!=id)return@postDelayed
-                source.snapshot(System.nanoTime()){result->
-                    if(!alive||captureEpoch!=id||node.detached||nodes[node.kind]!==node){result.getOrNull()?.bitmap?.recycle();return@snapshot}
-                    restoreAfterCapture()
-                    result.fold(onSuccess={frame->
-                        if(screenRotation()!=rotation||(oldBounds!=null&&(oldSize!=(frame.bitmap.width to frame.bitmap.height)||oldRotation!=rotation))){toast("屏幕尺寸或方向变化，请重新框选");showWindow(node);return@fold}
-                        if(!reuse){node.bounds=null;node.sourceSize=null;node.rotation=null}
-                        if (crop) showCrop(node,frame,rotation)
-                        else {
-                            node.frame=if(oldBounds==null)frame else CapturedFrame(Bitmap.createBitmap(frame.bitmap,oldBounds.x,oldBounds.y,oldBounds.width,oldBounds.height),frame.capturedAt)
-                            node.sourceImage?.setImageBitmap(node.frame?.bitmap)
-                            after()
-                        }
-                    },onFailure={toast(it.message?:"取图失败，请重试");if(reuse)showWindow(node)})
-                }
-            },CAPTURE_SETTLE_MS)
-        }}
+        return true
     }
+
+    private fun afterCaptureOverlayChange(run: () -> Unit) {
+        Choreographer.getInstance().postFrameCallback {
+            Choreographer.getInstance().postFrameCallback {
+                // Wait for the removed window and its system effects to leave the composition.
+                main.postDelayed(run, CAPTURE_SETTLE_MS)
+            }
+        }
+    }
+
+    private fun releaseScrollCapture() {
+        scrollCapture?.cancel()
+        scrollCapture = null
+        scrollOverlay?.close()
+        scrollOverlay = null
+        scrollPage?.close()
+        scrollPage = null
+    }
+
     private fun restoreAfterCapture(){
+        releaseScrollCapture()
         frames?.cancelSnapshot()
         val restore=restoreCaptureWindows;restoreCaptureWindows=null
         gathering=false;captureOwner=null
         restore?.invoke()
+        SubtitleOverlayController.suspendForCapture(false)
         showBubble()
     }
+
     private fun showCrop(node: FloatingConversation, frame: CapturedFrame, rotation: Int) {
         if (AssistantPreview.overlays.active) return
         removeBubble();hideUnpinned();removeSelector()
@@ -1278,6 +1426,125 @@ class AssistantService : Service() {
         }
     }
 
+    private fun showScrollPermission() {
+        if (scrollPermissionDialog?.isShowing == true) return
+        val dialog = MaterialAlertDialogBuilder(uiContext)
+            .setTitle("开启滚动截屏")
+            .setMessage("开启「AlwaySide 滚动截屏」后，截长图时会读取当前窗口的控件结构并自动滚动。开启后，返回目标页面再点「滚动截屏」。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("前往设置") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { toast("无法打开无障碍设置") }
+            }.create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.setOnDismissListener { if (scrollPermissionDialog === dialog) scrollPermissionDialog = null }
+        runCatching { dialog.show() }.onSuccess { scrollPermissionDialog = dialog }
+            .onFailure { toast("请在系统无障碍设置中开启「AlwaySide 滚动截屏」") }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scrollScreenArea(): Rect {
+        val (width, height) = screenSize()
+        if (Build.VERSION.SDK_INT >= 30) {
+            val insets = windows.maximumWindowMetrics.windowInsets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            return Rect(insets.left, insets.top, width - insets.right, height - insets.bottom)
+        }
+        val insets = bubble?.rootWindowInsets ?: return Rect(0, 0, width, height)
+        val cutout = insets.displayCutout
+        return Rect(
+            maxOf(insets.stableInsetLeft, cutout?.safeInsetLeft ?: 0),
+            maxOf(insets.stableInsetTop, cutout?.safeInsetTop ?: 0),
+            width - maxOf(insets.stableInsetRight, cutout?.safeInsetRight ?: 0),
+            height - maxOf(insets.stableInsetBottom, cutout?.safeInsetBottom ?: 0),
+        )
+    }
+
+    private fun startScrollCapture(
+        node: FloatingConversation, frame: CapturedFrame, source: FrameSource, id: Int, rotation: Int,
+    ) {
+        val size = frame.bitmap.width to frame.bitmap.height
+        fun fail(message: String) {
+            frame.bitmap.recycle()
+            restoreAfterCapture()
+            closeWindow(node)
+            toast(message)
+        }
+        val page = scrollPage ?: return fail("页面已切换，请重新开始滚动截屏")
+        val overlay = scrollOverlay ?: return fail("无法打开滚动截屏控制")
+        if (!page.current || screenRotation() != rotation || screenSize() != size)
+            return fail("画面已变化，请重新截屏")
+        val area = Rect(page.area)
+        if (!area.intersect(0, 0, size.first, size.second) || area.width() < 2 || area.height() < dp(80))
+            return fail("无法取得可滚动的画面")
+        val content = runCatching { page.contentBounds() }.getOrNull()?.takeIf { it.intersect(area) } ?: area
+        val viewport = ScrollScreenshotViewport(PixelCrop(area.left, area.top, area.width(), area.height()),
+            PixelCrop(content.left, content.top, content.width(), content.height()))
+        val first = runCatching { viewport.extract(frame.bitmap) }.getOrElse { return fail("无法处理首屏画面") }
+        if (first !== frame.bitmap) frame.bitmap.recycle()
+        val capture = ScrollScreenshotCapture(main, scrollWorker, source, viewport, frame.capturedAt, size.first, size.second, page,
+            targetIsVisible = {
+                alive && captureEpoch == id && nodes[node.kind] === node && page.current && screenRotation() == rotation &&
+                    getSystemService(PowerManager::class.java).isInteractive &&
+                    !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+            },
+            onPaused = { message ->
+                overlay.showRecovery(message, onRetry = {
+                    overlay.clearNotice()
+                    afterCaptureOverlayChange { if (captureEpoch == id) scrollCapture?.retry() }
+                }, onPreview = { scrollCapture?.stop() })
+            },
+            onFinish = { result, notice ->
+                if (captureEpoch == id) {
+                    restoreAfterCapture()
+                    if (result != null) showScrollPreview(node, result, notice)
+                    else { closeWindow(node); toast(notice ?: "无法生成长图") }
+                } else result?.bitmap?.recycle()
+            },
+        )
+        scrollCapture = capture
+        capture.start(first, overlay.stopRequested)
+    }
+
+    private fun scrollButton(title: String, primary: Boolean = false, run: () -> Unit) =
+        MaterialButton(uiContext).apply {
+            text = title
+            applyActionStyle(primary)
+            setOnClickListener { run() }
+        }
+
+    private fun showScrollPreview(node: FloatingConversation, frame: CapturedFrame, notice: String?) {
+        removeBubble()
+        hideUnpinned()
+        val body = LinearLayout(uiContext).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(BACKGROUND) }
+        val cancel: () -> Unit = {
+            if (selector === body) {
+                removeSelector()
+                closeWindow(node)
+                showBubble()
+                applyPendingAppearance()
+            }
+        }
+        body.addView(ScreenshotView(uiContext, frame.bitmap, fitWidth = true, startAtEnd = true),
+            LinearLayout.LayoutParams(-1, 0, 1f))
+        if (notice != null) body.addView(uiContext.label(notice, 14f).apply { gravity = Gravity.CENTER })
+        val controls = LinearLayout(uiContext).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(icon(R.drawable.ic_line_close, "取消长图", cancel))
+            addView(scrollButton("使用长图", primary = true) {
+                if (selector === body && nodes[node.kind] === node) {
+                    node.frame = frame
+                    node.imageMode = 0
+                    removeSelector()
+                    showPrepared(node, config.autoAsk("photo"))
+                }
+            }, LinearLayout.LayoutParams(-2, dp(48)))
+        }
+        body.addView(controls, LinearLayout.LayoutParams(-1, dp(52)))
+        showSelector(body, cancel)
+    }
     private fun startRecording(){
         if(pendingRecordingStart!=null){toast("正在等待开始录音");return}
         if(!recordingReady(requestPermission=true))return
@@ -1431,6 +1698,7 @@ class AssistantService : Service() {
         ActiveConversationBridge.offer(id,HandedOffConversation(node.chat,node.frame?.bitmap,{
             node.chat.close();node.clip?.file?.let{ActiveConversationBridge.releaseAudio(it);ChatAudioPlayback.deleteTemporaryAudio(it)}
         },node.clip,node.draft,node.webSearchOverride,node.originalFrame?.bitmap ?: node.frame?.bitmap,node.imageMode!=2,
+            scrollingImage = node.frame?.scrolling == true,
             restore={ state ->
                 // Never replace a newer capture, restart a stopped service, or copy stale history.
                 if(!alive || nodes.containsKey(node.kind) || node.isScreenshotDraft) false else {
@@ -1473,7 +1741,7 @@ class AssistantService : Service() {
         apiPreferences.unregisterOnSharedPreferenceChangeListener(apiPreferencesListener)
         subtitlePreferences.removeListener(subtitleListener)
         nodes.values.forEach{hideWindow(it);it.chat.close();it.clip?.file?.let { file -> ActiveConversationBridge.releaseAudio(file);ChatAudioPlayback.deleteTemporaryAudio(file) }};nodes.clear()
-        clearCapture();removeMenu();removeBubble();removeSelector();mediaWorker.shutdown()
+        clearCapture();removeMenu();removeBubble();removeSelector();mediaWorker.shutdown();scrollWorker.shutdown()
         ProbeState.serviceRunning=false;ProbeState.recording=false;ProbeState.requesting=false;ProbeState.lastEvent="助手与采集已停止"
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
     }

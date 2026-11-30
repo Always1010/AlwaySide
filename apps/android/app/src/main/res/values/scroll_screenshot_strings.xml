@@ -1,0 +1,4 @@
+<resources>
+    <string name="scroll_screenshot_service">AlwaySide 滚动截屏</string>
+    <string name="scroll_screenshot_service_description">滚动截屏时读取当前窗口的控件结构，找到可滚动区域并自动翻动页面。轻点页面停止。</string>
+</resources>

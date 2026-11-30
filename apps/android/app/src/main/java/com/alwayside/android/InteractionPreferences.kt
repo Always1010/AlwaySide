@@ -10,11 +10,14 @@ internal object AssistantActions {
     const val END_AUDIO = "end_audio"
     const val MENU = "menu"
     const val CROP = "crop"
+    const val SCROLL = "scroll"
     const val LAST = "last"
     const val HISTORY = "history"
     const val SETTINGS = "settings"
     const val CANCEL_AUDIO = "cancel_audio"
     const val NONE = "none"
+
+    val captureActions = setOf(SCREEN, CROP, SCROLL, AUDIO, START_AUDIO)
 }
 
 internal enum class CropConfirmation(val value: String, val title: String) {
@@ -110,7 +113,8 @@ internal class InteractionPreferences(private val context: Context) {
             recordingLimitAction = RecordingLimitAction.from(prefs.getString("recordingLimitAction", null)),
             useDefaultQuestion = prefs.getBoolean("useDefaultQuestion", d.useDefaultQuestion),
             menuWebSearch = if (prefs.contains("menuWebSearch")) prefs.getBoolean("menuWebSearch", false) else null,
-            menuItems = AssistantMenuAction.decode(prefs.getString("menuItems", null)),
+            menuItems = AssistantMenuAction.decode(prefs.getString("menuItems", null),
+                addScrollToPreviousDefaults = prefs.getInt("menuItemsVersion", 0) == 0),
             menuAppearance = MenuAppearance(
                 backgroundColor = if (prefs.contains("menuBackgroundColor")) prefs.getInt("menuBackgroundColor", 0) else null,
                 transparency = prefs.getInt("menuTransparency", 0).coerceIn(0, 100),
@@ -155,6 +159,7 @@ internal class InteractionPreferences(private val context: Context) {
             .putBoolean("imagePointReading", value.imagePointReading)
             .putBoolean("useDefaultQuestion", value.useDefaultQuestion)
             .putString("menuItems", AssistantMenuAction.encode(value.menuItems))
+            .putInt("menuItemsVersion", 1)
             .putInt("menuTransparency", value.menuAppearance.transparency)
             .putInt("menuSizePercent", value.menuAppearance.sizePercent)
             .putInt("menuBlurStrength", value.menuAppearance.blurStrength)

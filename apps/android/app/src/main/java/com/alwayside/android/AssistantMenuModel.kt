@@ -2,17 +2,18 @@ package com.alwayside.android
 
 /** Only tools belong here. The two question checkboxes are independent of this ordered list. */
 internal enum class AssistantMenuAction(val title: String) {
-    SCREEN("截图问答"), CROP("框选问答"), AUDIO("听一段"), LAST("最近对话"),
+    SCREEN("截图问答"), CROP("框选问答"), SCROLL("滚动截屏"), AUDIO("听一段"), LAST("最近对话"),
     PLAY("回听上一段"), HISTORY("对话记录"), SETTINGS("设置"), STOP("关闭悬浮球"),
     CANCEL_AUDIO("取消录音"), APPEARANCE("外观设置");
 
     companion object {
-        val defaults: List<AssistantMenuAction> = listOf(SCREEN, CROP, AUDIO, LAST, PLAY, HISTORY, SETTINGS)
+        val defaults: List<AssistantMenuAction> = listOf(SCREEN, CROP, SCROLL, AUDIO, LAST, PLAY, HISTORY, SETTINGS)
+        private val previousDefaults = defaults.filterNot { it == SCROLL }
 
-        fun decode(saved: String?): List<AssistantMenuAction> = when {
-            saved == null -> defaults
-            saved.isBlank() -> emptyList()
-            else -> saved.split(',').mapNotNull { id -> entries.firstOrNull { it.name == id } }.distinct()
+        fun decode(saved: String?, addScrollToPreviousDefaults: Boolean = false): List<AssistantMenuAction> {
+            if (saved == null) return defaults
+            val items = saved.split(',').mapNotNull { id -> entries.firstOrNull { it.name == id } }.distinct()
+            return if (addScrollToPreviousDefaults && items == previousDefaults) defaults else items
         }
 
         fun encode(items: List<AssistantMenuAction>): String = items.distinct().joinToString(",") { it.name }

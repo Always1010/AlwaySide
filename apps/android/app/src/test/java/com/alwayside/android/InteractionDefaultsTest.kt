@@ -40,7 +40,7 @@ class InteractionDefaultsTest {
     }
 
     @Test fun menuExtrasCannotBeBoundAndInapplicableBindingsAreInvalid() {
-        for (action in listOf(AssistantActions.LAST, AssistantActions.SETTINGS, AssistantActions.HISTORY)) {
+        for (action in listOf(AssistantActions.LAST, AssistantActions.SETTINGS, AssistantActions.HISTORY, AssistantActions.SCROLL)) {
             assertFalse(GestureBindings.functions.any { it.action == action })
             assertFalse(GestureBindings.valid(listOf(GestureBinding(BubbleGesture.HOLD, false, action))))
         }

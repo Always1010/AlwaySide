@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 internal fun AssistantMenuAction.iconResource(recording: Boolean = false): Int = when (this) {
     AssistantMenuAction.SCREEN -> R.drawable.ic_line_scan
     AssistantMenuAction.CROP -> R.drawable.ic_line_crop
+    AssistantMenuAction.SCROLL -> R.drawable.ic_line_scroll_capture
     AssistantMenuAction.AUDIO -> if (recording) R.drawable.ic_line_stop else R.drawable.ic_line_audio
     AssistantMenuAction.LAST -> R.drawable.ic_line_text
     AssistantMenuAction.PLAY -> R.drawable.ic_line_play
@@ -148,7 +149,7 @@ internal class AssistantMenuViews(context: Context, recording: Boolean = false, 
             val available = when (action) {
                 AssistantMenuAction.PLAY -> hasClip
                 AssistantMenuAction.CANCEL_AUDIO -> recording
-                AssistantMenuAction.SCREEN, AssistantMenuAction.CROP -> !recording
+                AssistantMenuAction.SCREEN, AssistantMenuAction.CROP, AssistantMenuAction.SCROLL -> !recording
                 else -> true
             }
             val description = when {
