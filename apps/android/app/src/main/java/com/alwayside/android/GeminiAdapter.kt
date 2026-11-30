@@ -4,7 +4,7 @@ import java.util.Base64
 
 /** Native GenerateContent only. Gemini's OpenAI-compatible endpoint uses ChatCompletionsAdapter. */
 internal object GeminiAdapter : ChatAdapter {
-    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest {
+    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>): WireRequest {
         ProviderProtocol.validateOptions(config)
         require(config.verbosity.isBlank()) { "Gemini GenerateContent 不支持回答详细程度参数，请选择不设置" }
         val model = config.model.trim().removePrefix("models/")
@@ -19,7 +19,7 @@ internal object GeminiAdapter : ChatAdapter {
             mapOf("role" to if (message.role == "assistant") "model" else "user", "parts" to listOf(mapOf("text" to message.text)))
         }.toMutableList()
         val parts = mutableListOf<Map<String, Any?>>(mapOf("text" to question))
-        imageDataUrl?.let { parts.add(imagePart(it)) }
+        imageDataUrls.forEach { parts.add(imagePart(it)) }
         contents.add(mapOf("role" to "user", "parts" to parts))
         val body = linkedMapOf<String, Any?>("contents" to contents)
         if (config.instructions.isNotBlank()) body["systemInstruction"] = mapOf("parts" to listOf(mapOf("text" to config.instructions)))

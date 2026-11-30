@@ -76,6 +76,7 @@ internal class ChatScreen(
     private var defaultWebSearch = activeConnection.webSearch
     private var image: Bitmap? = null
     private var originalImage: Bitmap? = null
+    private var scrollingImage = false
     private var ready = false
     private var closing = false
     private var conversationTitle = "文字对话"
@@ -124,12 +125,14 @@ internal class ChatScreen(
         val session: ChatSession, val image: Bitmap?, val handoff: HandedOffConversation?,
         val title: String, val status: String, val openedStoredRecord: Boolean,
         val draft: String, val reuseImage: Boolean, val webSearchOverride: Boolean?, val originalImage: Bitmap?,
+        val scrollingImage: Boolean,
     )
 
     init {
         view = buildScreen()
         if (retained != null) {
             session = retained.session; image = retained.image; originalImage = retained.originalImage; handoff = retained.handoff
+            scrollingImage = retained.scrollingImage
             conversationTitle = retained.title; restoredStatus = retained.status
             openedStoredRecord = retained.openedStoredRecord
             bindConversation(retained.draft, retained.reuseImage)
@@ -165,6 +168,7 @@ internal class ChatScreen(
             showUnavailable("这段会话已被删除或不再保留。")
             return
         }
+        scrollingImage = handoff?.scrollingImage ?: ((image?.height ?: 0) > ScreenshotLimits.SINGLE_IMAGE_EDGE)
         // Only the replaceable observer captures an Activity; retention must not retain an old view tree.
         session = handoff?.session ?: ChatSession(applicationContext) {}
         conversationTitle = saved?.title?.ifBlank { "待提问会话" } ?: "文字对话"
@@ -603,11 +607,11 @@ internal class ChatScreen(
             setOnClickListener {
                 if(InteractionPreferences(this@ChatScreen).load().imagePointReading) {
                     readingImageDialog?.dismiss()
-                    readingImageDialog=showImagePointReading(this@ChatScreen,bitmap,session.conversationId)
+                    readingImageDialog=showImagePointReading(this@ChatScreen,bitmap,session.conversationId,fitWidth=scrollingImage)
                     return@setOnClickListener
                 }
                 val dialog = MaterialAlertDialogBuilder(this@ChatScreen).setTitle(title)
-                    .setView(ScreenshotView(this@ChatScreen, bitmap))
+                    .setView(ScreenshotView(this@ChatScreen, bitmap, fitWidth = scrollingImage))
                     .setPositiveButton("返回对话", null).create()
                 dialog.show()
                 dialog.window?.setLayout(-1, -1)
@@ -617,6 +621,7 @@ internal class ChatScreen(
                 addView(label("$title · 点按放大", 11f, true))
                 addView(ImageView(this@ChatScreen).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(bitmap)
+                    if (bitmap.height > 4096) setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, LinearLayout.LayoutParams(-1, dp(180)))
             })
@@ -723,10 +728,11 @@ internal class ChatScreen(
             }
             restoredStatus = ""
             val firstScreenshot = isUnsubmittedScreenshot
-            session.submit(config, text, attachment, label, pendingAudioFile, useDefaultAudioOutput = false)
+            session.submit(config, text, attachment, label, pendingAudioFile,
+                useDefaultAudioOutput = false, scrollingImage = scrollingImage)
             if (firstScreenshot) image?.let { current ->
                 ConversationMediaStore(applicationContext).archiveSubmittedImages(
-                    session.conversationId, originalImage ?: current, current,
+                    session.conversationId, originalImage ?: current, current, scrolling = scrollingImage,
                 ) { error ->
                     activity.runOnUiThread {
                         if (!closing) toast("回答可继续，但图片未保存：${error.message ?: "存储失败"}")
@@ -898,7 +904,7 @@ internal class ChatScreen(
         if (!ready) return null
         session.setObserver(null)
         return RetainedConversation(session, image, handoff, conversationTitle, restoredStatus,
-            openedStoredRecord, composer.text.toString(), reuse.isChecked, webSearchOverride, originalImage)
+            openedStoredRecord, composer.text.toString(), reuse.isChecked, webSearchOverride, originalImage, scrollingImage)
     }
 
     fun setPlaybackForeground(foreground: Boolean) {

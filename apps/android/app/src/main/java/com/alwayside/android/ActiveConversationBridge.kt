@@ -9,7 +9,7 @@ internal data class AppConversationState(val draft: String, val webSearchOverrid
 
 internal class HandedOffConversation(val session: ChatSession, val image: Bitmap?, dispose: () -> Unit,
     val audio: AudioClip? = null, val draft: String = "", val webSearchOverride: Boolean? = null,
-    val originalImage: Bitmap? = image, val reuseImage: Boolean = true,
+    val originalImage: Bitmap? = image, val reuseImage: Boolean = true, val scrollingImage: Boolean = false,
     private val restore: ((AppConversationState) -> Boolean)? = null) {
     private var released = false
     val dispose: () -> Unit = {

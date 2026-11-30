@@ -2,7 +2,7 @@ package com.alwayside.android
 
 /** OpenAI Chat wire format, with each provider's compatibility controls kept separate. */
 internal object ChatCompletionsAdapter : ChatAdapter {
-    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest {
+    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>): WireRequest {
         ProviderProtocol.validateOptions(config)
         if (config.providerKind !in setOf(ProviderKind.QWEN, ProviderKind.OPENAI, ProviderKind.CUSTOM, ProviderKind.GEMINI))
             throw ProviderException("该供应商不支持此 Chat Completions 适配器，请选择其原生协议")
@@ -10,9 +10,10 @@ internal object ChatCompletionsAdapter : ChatAdapter {
         val messages = buildList<Map<String, Any?>> {
             if (config.instructions.isNotBlank()) add(mapOf("role" to "system", "content" to config.instructions))
             boundedHistory(history).forEach { add(mapOf("role" to it.role, "content" to it.text)) }
-            val content: Any = if (imageDataUrl == null) question else listOf(
-                mapOf("type" to "text", "text" to question),
-                mapOf("type" to "image_url", "image_url" to mapOf("url" to imageDataUrl)))
+            val content: Any = if (imageDataUrls.isEmpty()) question else buildList {
+                add(mapOf("type" to "text", "text" to question))
+                imageDataUrls.forEach { add(mapOf("type" to "image_url", "image_url" to mapOf("url" to it))) }
+            }
             add(mapOf("role" to "user", "content" to content))
         }
         val body = linkedMapOf<String, Any?>("model" to config.model, "messages" to messages, "stream" to true,

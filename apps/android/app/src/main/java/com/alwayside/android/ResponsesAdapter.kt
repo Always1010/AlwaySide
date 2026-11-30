@@ -1,10 +1,10 @@
 package com.alwayside.android
 
 internal object ResponsesAdapter : ChatAdapter {
-    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest {
+    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>): WireRequest {
         val input = boundedHistory(history).map { mapOf<String, Any?>("role" to it.role, "content" to it.text) }.toMutableList()
         val content = mutableListOf<Map<String, Any?>>(mapOf("type" to "input_text", "text" to question))
-        imageDataUrl?.let { content.add(mapOf("type" to "input_image", "image_url" to it)) }
+        imageDataUrls.forEach { content.add(mapOf("type" to "input_image", "image_url" to it)) }
         input.add(mapOf("role" to "user", "content" to content))
         return WireRequest("responses", linkedMapOf<String, Any?>("model" to config.model,
             "instructions" to config.instructions, "input" to input, "store" to false, "stream" to true)

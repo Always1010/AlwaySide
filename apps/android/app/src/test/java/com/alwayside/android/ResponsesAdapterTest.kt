@@ -10,6 +10,29 @@ class ResponsesAdapterTest {
         assertEquals(false, request.body["store"])
         assertEquals("input_image", request.body.items("input").last().wireObject().items("content").last().wireObject().text("type"))
     }
+    @Test fun screenshotPartsStayInReadingOrderForEveryProtocol() {
+        val parts = listOf("data:image/jpeg;base64,AQID", "data:image/jpeg;base64,BAUG")
+        val config = AppConfig(reasoning = "")
+        val responses = ResponsesAdapter.request(config, emptyList(), "question", parts)
+        assertEquals(parts, responses.body.items("input").last().wireObject().items("content").drop(1)
+            .map { it.wireObject().text("image_url") })
+
+        val chat = ChatCompletionsAdapter.request(config.copy(apiProtocol = ApiProtocol.CHAT_COMPLETIONS),
+            emptyList(), "question", parts)
+        assertEquals(parts, chat.body.items("messages").last().wireObject().items("content").drop(1)
+            .map { it.wireObject().obj("image_url").text("url") })
+
+        val gemini = GeminiAdapter.request(config.copy(providerKind = ProviderKind.GEMINI, apiProtocol = ApiProtocol.GEMINI,
+            model = "gemini-2.5-flash"), emptyList(), "question", parts)
+        val encoded = parts.map { it.substringAfter(',') }
+        assertEquals(encoded, gemini.body.items("contents").last().wireObject().items("parts").drop(1)
+            .map { it.wireObject().obj("inlineData").text("data") })
+
+        val claude = ClaudeMessagesAdapter().request(config.copy(providerKind = ProviderKind.CLAUDE,
+            apiProtocol = ApiProtocol.CLAUDE, model = "claude-sonnet-4-6"), emptyList(), "question", parts)
+        assertEquals(encoded, claude.body.items("messages").last().wireObject().items("content").dropLast(1)
+            .map { it.wireObject().obj("source").text("data") })
+    }
     @Test fun responseMustConfirmCompletionAndMatchAccumulatedText() {
         val decoder = ResponsesAdapter.decoder(AppConfig()); val chunks = StringBuilder()
         decoder.accept("", mapOf("type" to "response.output_text.delta", "delta" to "hello")) { chunks.append(it) }

@@ -19,10 +19,11 @@ import java.util.concurrent.Executors
 
 /** Explicit, isolated image experiment. Ordinary preview never recognizes or synthesizes anything. */
 @android.annotation.SuppressLint("ViewConstructor") // Created in code with the conversation's image and ID.
-internal class ImagePointReadingView(context: Context, bitmap: Bitmap, private val owner: String) : LinearLayout(context) {
+internal class ImagePointReadingView(context: Context, bitmap: Bitmap, private val owner: String,
+    fitWidth: Boolean = false) : LinearLayout(context) {
     private val main=Handler(Looper.getMainLooper())
     private val preferences=InteractionPreferences(context)
-    private val screenshot=ScreenshotView(context,bitmap)
+    private val screenshot=ScreenshotView(context,bitmap,fitWidth)
     private var mode=false
     private var epoch=0L
     private var cancellation: RequestCancellation?=null
@@ -149,9 +150,10 @@ internal class ImagePointReadingView(context: Context, bitmap: Bitmap, private v
     companion object { private val worker by lazy { Executors.newSingleThreadExecutor() } }
 }
 
-internal fun showImagePointReading(context: Context, bitmap: Bitmap, owner: String, overlay: Boolean=false): AlertDialog {
+internal fun showImagePointReading(context: Context, bitmap: Bitmap, owner: String, overlay: Boolean=false,
+    fitWidth: Boolean = false): AlertDialog {
     val dialog=MaterialAlertDialogBuilder(context).setTitle("截图预览")
-        .setView(ImagePointReadingView(context,bitmap,owner)).setPositiveButton("返回对话",null).create()
+        .setView(ImagePointReadingView(context,bitmap,owner,fitWidth)).setPositiveButton("返回对话",null).create()
     if(overlay)dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
     dialog.show();dialog.window?.setLayout(-1,-1)
     return dialog

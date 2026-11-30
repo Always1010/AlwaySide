@@ -6,7 +6,7 @@ internal class ClaudeMessagesAdapter(
 ) : ChatAdapter {
     private var requestMessages: List<Map<String, Any?>> = emptyList()
 
-    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest {
+    override fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>): WireRequest {
         ProviderProtocol.validateOptions(config)
         require(config.verbosity.isBlank()) { "Claude 不支持 verbosity，请清空回答详细程度" }
         val model = config.model.lowercase()
@@ -44,7 +44,7 @@ internal class ClaudeMessagesAdapter(
         } else {
             boundedHistory(history).map { mapOf<String, Any?>("role" to it.role, "content" to it.text) } +
                 mapOf("role" to "user", "content" to buildList<Map<String, Any?>> {
-                    if (!imageDataUrl.isNullOrBlank()) add(imageBlock(imageDataUrl))
+                    imageDataUrls.filter(String::isNotBlank).forEach { add(imageBlock(it)) }
                     add(mapOf("type" to "text", "text" to question))
                 })
         }

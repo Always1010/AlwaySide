@@ -30,7 +30,7 @@ internal class ConversationMediaStore(private val context: Context) {
 
     fun archiveSubmittedImages(
         id: String, original: Bitmap, current: Bitmap, worker: Executor = imageWorker,
-        onFailure: (Exception) -> Unit,
+        scrolling: Boolean = false, onFailure: (Exception) -> Unit,
     ) {
         val preferences = InteractionPreferences(context)
         if (!preferences.load().saveHistoryImages) return
@@ -43,7 +43,7 @@ internal class ConversationMediaStore(private val context: Context) {
                     // The first request queues the history record before the image can be saved.
                     history.awaitQueuedWrites()
                     if (preferences.load().saveHistoryImages && history.summary(id) != null) {
-                        saveImages(id, original, current)
+                        saveImages(id, original, current, scrolling)
                         if (!preferences.load().saveHistoryImages || history.summary(id) == null) deleteImage(id)
                     }
                 } catch (error: Exception) {
@@ -58,28 +58,33 @@ internal class ConversationMediaStore(private val context: Context) {
         }
     }
 
-    fun saveImages(id: String, original: Bitmap, current: Bitmap) = synchronized(lock) {
+    fun saveImages(id: String, original: Bitmap, current: Bitmap, scrolling: Boolean = false) = synchronized(lock) {
         val first = imageFile(id, original = true)
         val originalExists = try { AtomicFile(first).openRead().use { true } }
             catch (_: java.io.FileNotFoundException) { false }
-        if (!originalExists) writeImage(first, original)
+        if (!originalExists) writeImage(first, original, scrolling)
         val latest = imageFile(id)
-        if (current !== original) writeImage(latest, current)
+        if (current !== original) writeImage(latest, current, scrolling)
         else AtomicFile(latest).delete()
         listOf(first, latest).filter(File::isFile).forEach { StorageRuntime.get(context).published(it, "images", id) }
     }
 
-    private fun writeImage(file: File, bitmap: Bitmap) {
+    private fun writeImage(file: File, bitmap: Bitmap, scrolling: Boolean) {
         require(!bitmap.isRecycled) { "图片已失效，请重新截图" }
         check(directory.isDirectory || directory.mkdirs()) { "无法创建图片目录" }
-        val ratio = minOf(1.0, 2400.0 / maxOf(bitmap.width, bitmap.height))
+        val edge = ScreenshotLimits.SINGLE_IMAGE_EDGE
+        val longImage = scrolling && bitmap.height > edge
+        if (longImage) require(bitmap.width <= edge && bitmap.height <= ScreenshotLimits.longHeightFor(bitmap.width)) {
+            "长图过大，无法长期保存"
+        }
+        val ratio = if (longImage) 1.0 else minOf(1.0, edge.toDouble() / maxOf(bitmap.width, bitmap.height))
         val scaled = if (ratio < 1) Bitmap.createScaledBitmap(bitmap,
             (bitmap.width * ratio).toInt().coerceAtLeast(1), (bitmap.height * ratio).toInt().coerceAtLeast(1), true) else bitmap
         val bytes = try { ByteArrayOutputStream().use { output ->
             check(scaled.compress(Bitmap.CompressFormat.JPEG, 90, output)) { "无法保存图片" }
             output.toByteArray()
         } } finally { if (scaled !== bitmap) scaled.recycle() }
-        check(bytes.size <= MAX_IMAGE_BYTES) { "图片过大，无法长期保存" }
+        check(bytes.size <= if (longImage) MAX_LONG_IMAGE_BYTES else MAX_IMAGE_BYTES) { "图片过大，无法长期保存" }
         val target = AtomicFile(file)
         val output = target.startWrite()
         try { output.write(bytes); target.finishWrite(output) }
@@ -97,10 +102,15 @@ internal class ConversationMediaStore(private val context: Context) {
         val input = try { atomic.openRead() } catch (_: java.io.FileNotFoundException) { return null }
         return input.use {
             // openRead restores an interrupted write before size checks or decoding (including API 29 .bak files).
-            if (it.channel.size() !in 1..MAX_IMAGE_BYTES) return null
+            val length = it.channel.size()
+            if (length !in 1..MAX_LONG_IMAGE_BYTES) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFileDescriptor(it.fd, null, bounds)
-            if (bounds.outWidth !in 1..2400 || bounds.outHeight !in 1..2400) return null
+            val edge = ScreenshotLimits.SINGLE_IMAGE_EDGE
+            if (bounds.outWidth !in 1..edge || bounds.outHeight <= 0) return null
+            if (bounds.outHeight > edge) {
+                if (bounds.outHeight > ScreenshotLimits.longHeightFor(bounds.outWidth)) return null
+            } else if (length > MAX_IMAGE_BYTES) return null
             it.channel.position(0)
             BitmapFactory.decodeFileDescriptor(it.fd)
         }
@@ -131,5 +141,6 @@ internal class ConversationMediaStore(private val context: Context) {
         val lock = Any()
         val imageWorker = Executors.newSingleThreadExecutor()
         const val MAX_IMAGE_BYTES = 4L * 1024 * 1024
+        const val MAX_LONG_IMAGE_BYTES = 8L * 1024 * 1024
     }
 }

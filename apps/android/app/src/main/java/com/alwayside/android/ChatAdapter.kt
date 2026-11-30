@@ -5,7 +5,9 @@ import java.net.URI
 internal data class WireRequest(val route: String, val body: Map<String, Any?>, val query: Map<String, String> = emptyMap())
 
 internal interface ChatAdapter {
-    fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest
+    fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?): WireRequest =
+        request(config, history, question, listOfNotNull(imageDataUrl))
+    fun request(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>): WireRequest
     fun decoder(config: AppConfig): AnswerDecoder
 }
 

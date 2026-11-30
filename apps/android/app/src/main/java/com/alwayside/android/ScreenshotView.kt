@@ -11,7 +11,10 @@ import android.view.ScaleGestureDetector
 import android.view.View
 
 /** Local screenshot viewer; opening, panning and zooming never issue a request. */
-internal class ScreenshotView(context: Context, private val bitmap: Bitmap) : View(context) {
+internal class ScreenshotView(
+    context: Context, private val bitmap: Bitmap,
+    private val fitWidth: Boolean = false, private val startAtEnd: Boolean = false,
+) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var zoom = 1f
     private var fit = 1f
@@ -56,11 +59,18 @@ internal class ScreenshotView(context: Context, private val bitmap: Bitmap) : Vi
         }
     })
 
-    init { accessible("截图预览，双指缩放、拖动查看，双击切换缩放"); isClickable = true }
+    init {
+        accessible("截图预览，双指缩放、拖动查看，双击切换缩放")
+        isClickable = true
+        if (bitmap.height > 4096) setLayerType(LAYER_TYPE_SOFTWARE, null)
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         fit = minOf(w.toFloat() / bitmap.width, h.toFloat() / bitmap.height).coerceAtLeast(0.001f)
-        zoom = fit; clamp()
+        zoom = if (fitWidth) maxOf(fit, w.toFloat() / bitmap.width) else fit
+        offsetX = 0f
+        offsetY = if (startAtEnd) h - bitmap.height * zoom else 0f
+        clamp()
         selection = null
     }
 

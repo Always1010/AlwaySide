@@ -14,6 +14,11 @@ import java.util.concurrent.CancellationException
 internal interface AiGateway {
     fun respond(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrl: String?,
         cancellation: RequestCancellation, onDelta: (String) -> Unit): String
+    fun respond(config: AppConfig, history: List<ChatMessage>, question: String, imageDataUrls: List<String>,
+        cancellation: RequestCancellation, onDelta: (String) -> Unit): String {
+        require(imageDataUrls.size <= 1) { "当前服务不支持多张图片" }
+        return respond(config, history, question, imageDataUrls.singleOrNull(), cancellation, onDelta)
+    }
     fun transcribe(config: AppConfig, file: File, cancellation: RequestCancellation): String
     fun searchSuggestions(): String = ""
 }
@@ -31,24 +36,33 @@ internal class AiProvider(private val maxTextChars: Int = 256 * 1024,
         imageDataUrl: String?,
         cancellation: RequestCancellation,
         onDelta: (String) -> Unit,
+    ): String = respond(config, history, question, listOfNotNull(imageDataUrl), cancellation, onDelta)
+
+    override fun respond(
+        config: AppConfig,
+        history: List<ChatMessage>,
+        question: String,
+        imageDataUrls: List<String>,
+        cancellation: RequestCancellation,
+        onDelta: (String) -> Unit,
     ): String = sanitized(cancellation) {
         lastSearchUsed = false; lastSuggestions = ""
         validateConnection(config)
         validateModel(config.model)
         ProviderProtocol.validateOptions(config)
-        ProviderCapabilities.validate(config, imageDataUrl != null)
+        ProviderCapabilities.validate(config, imageDataUrls.isNotEmpty())
         if (maxTextChars == 256 * 1024) ChatPrompt.validateAssembled(question)
         else require(question.isNotBlank() && question.length <= maxTextChars) { "字幕内容过长，请开启分批翻译后继续" }
         if (config.instructions.length > 32_768)
             throw ProviderException("Instructions 过长，请缩短后重试")
-        imageDataUrl?.let(::validateImage)
+        imageDataUrls.forEach(::validateImage)
         val adapter: ChatAdapter = when (config.apiProtocol) {
             ApiProtocol.RESPONSES -> ResponsesAdapter
             ApiProtocol.CHAT_COMPLETIONS -> ChatCompletionsAdapter
             ApiProtocol.GEMINI -> GeminiAdapter
             ApiProtocol.CLAUDE -> ClaudeMessagesAdapter()
         }
-        val wire = adapter.request(config, history, question, imageDataUrl)
+        val wire = adapter.request(config, history, question, imageDataUrls)
         val decoder = when (adapter) {
             ResponsesAdapter -> ResponsesAdapter.decoder(config, maxTextChars)
             ChatCompletionsAdapter -> ChatCompletionsAdapter.decoder(config, maxTextChars)

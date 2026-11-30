@@ -77,10 +77,11 @@ internal class ChatSession(
     val hasSubmittedQuestion: Boolean get() = question.isNotBlank() || messages.any { it.role == "user" || it.role == "assistant" }
     private data class Request(val config: AppConfig, val history: List<ChatMessage>, val question: String,
         val image: Bitmap?, val evidence: String, val audio: File?, val transcript: String, val sourceText: String,
-        val subtitles: AudioQuestionSubtitles? = null, val continuationCount: Int = 0, val continuationPrefix: String = "")
+        val subtitles: AudioQuestionSubtitles? = null, val continuationCount: Int = 0, val continuationPrefix: String = "",
+        val scrollingImage: Boolean = false)
 
     fun submit(config: AppConfig, text: String, image: Bitmap?, label: String, audio: File? = null,
-               useDefaultAudioOutput: Boolean = true) {
+               useDefaultAudioOutput: Boolean = true, scrollingImage: Boolean = false) {
         if (busy) return
         // A question entered by the user must also reach the response model for transcript/translation presets.
         val requestConfig = if (audio != null && !useDefaultAudioOutput) config.copy(audioOutput = "interpret") else config
@@ -101,7 +102,8 @@ internal class ChatSession(
             if (cachedAudio?.first == audioKey) cachedAudio!!.second else ""
         } else transcript
         if (audio != null) kind = "audio" else if (image != null) kind = "photo"
-        start(Request(requestConfig.copy(), messages.takeLast(24).toList(), effectiveQuestion, image, label, audio, known, sourceText, subtitles))
+        start(Request(requestConfig.copy(), messages.takeLast(24).toList(), effectiveQuestion, image, label, audio, known,
+            sourceText, subtitles, scrollingImage = scrollingImage))
     }
     val retryLabel: String get() = if (retry?.config?.continuationMessages?.isNotEmpty() == true) "继续生成" else "重试上次请求"
     fun retry() { if (!busy) retry?.let { request ->
@@ -141,12 +143,14 @@ internal class ChatSession(
                         }
                     }
                 }
-                val imageUrl = request.image?.let { encodeImage(it) }
+                val imageUrls = request.image?.let { encodeImages(it, request.scrollingImage, cancel) }.orEmpty()
                 cancel.throwIfCancelled()
-                val prompt = ChatPrompt.compose(request.question, words, request.sourceText)
+                val context = ChatPrompt.compose(request.question, words, request.sourceText)
+                val prompt = if (imageUrls.size <= 1) context
+                    else "附图是同一张长截图的连续片段，按从上到下排列，边缘有少量重叠。\n\n$context"
                 var lastUpdate = 0L
                 val generated = if (request.audio != null && request.config.audioOutput == "transcript") words else
-                    provider.respond(request.config, request.history, prompt, imageUrl, cancel) { delta ->
+                    provider.respond(request.config, request.history, prompt, imageUrls, cancel) { delta ->
                     accumulated.append(delta)
                     val now = System.nanoTime()
                     if (now - lastUpdate > 80_000_000L) {
@@ -282,8 +286,25 @@ internal class ChatSession(
         return "${file.absolutePath}:${file.length()}:${file.lastModified()}:${target.connectionId}:${target.endpointId}:${target.credentialId}:${target.baseUrl}:${target.apiProtocol}:${target.transcriptionModel}:${target.credentialRevision}:${target.transcriptionPrompt}:${target.transcriptionLanguage}"
     }
     private fun cancelled(e: Exception) = e is java.util.concurrent.CancellationException || e is InterruptedException
+    private fun encodeImages(bitmap: Bitmap, scrolling: Boolean, cancel: RequestCancellation): List<String> {
+        val edge = ScreenshotLimits.SINGLE_IMAGE_EDGE
+        if (!scrolling || bitmap.height <= edge) return listOf(encodeImage(bitmap))
+        return buildList {
+            var top = 0
+            while (top < bitmap.height) {
+                cancel.throwIfCancelled()
+                val bottom = minOf(top + edge, bitmap.height)
+                val part = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, bottom - top)
+                try { add(encodeImage(part)) }
+                finally { part.recycle() }
+                if (bottom == bitmap.height) break
+                top = bottom - 64
+            }
+        }
+    }
+
     private fun encodeImage(bitmap: Bitmap): String {
-        val ratio = minOf(1.0, 2400.0 / maxOf(bitmap.width, bitmap.height))
+        val ratio = minOf(1.0, ScreenshotLimits.SINGLE_IMAGE_EDGE.toDouble() / maxOf(bitmap.width, bitmap.height))
         val scaled = if (ratio < 1) Bitmap.createScaledBitmap(bitmap,
             (bitmap.width * ratio).toInt().coerceAtLeast(1), (bitmap.height * ratio).toInt().coerceAtLeast(1), true) else bitmap
         return try {
