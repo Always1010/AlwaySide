@@ -47,4 +47,13 @@ class InteractionDefaultsTest {
         assertFalse(GestureBindings.valid(listOf(GestureBinding(BubbleGesture.HOLD, true, AssistantActions.SCREEN))))
         assertFalse(GestureBindings.valid(listOf(GestureBinding(BubbleGesture.SINGLE, false, AssistantActions.MENU))))
     }
+
+    @Test fun cropConfirmationDefaultsToTheReleasePointAndReadsTrialPreferences() {
+        assertEquals(CropConfirmation.NEAR_RELEASE, InteractionConfig().cropConfirmation)
+        assertEquals(CropConfirmation.NEAR_RELEASE, CropConfirmation.from("confirm"))
+        assertEquals(CropConfirmation.NEAR_RELEASE, CropConfirmation.from(null))
+        assertEquals(CropConfirmation.ON_RELEASE, CropConfirmation.from("release"))
+        assertEquals(CropConfirmation.TOP_RIGHT, CropConfirmation.from(CropConfirmation.TOP_RIGHT.value))
+        assertFalse(InteractionConfig(cropConfirmation = CropConfirmation.ON_RELEASE, autoAskImage = false).autoAsk("photo"))
+    }
 }

@@ -21,4 +21,22 @@ class GeometryTest {
         assertNull(Geometry.crop(Bounds(3f,300f,5f,302f),display,2000,1000))
         assertNull(Geometry.crop(Bounds(10f,10f,20f,20f),display,2000,1000))
     }
+
+    @Test fun cropConfirmationFollowsEitherReleaseCornerOutsideSelection() {
+        val selected = Bounds(30f, 100f, 270f, 350f)
+        assertEquals(CropButtonPosition(244, 358),
+            Geometry.cropButtonPosition(selected, true, true, 300, 480, 48, 8))
+        assertEquals(CropButtonPosition(8, 44),
+            Geometry.cropButtonPosition(selected, false, false, 300, 480, 48, 8))
+    }
+
+    @Test fun edgeToEdgeSelectionUsesAnActionRowAndKeepsOriginalPixels() {
+        val full = PixelCrop(0, 0, 1080, 2400)
+        val fullDisplay = Geometry.fit(1080, 2400, 360, 800)
+        assertNull(Geometry.cropButtonPosition(
+            Geometry.displayBounds(full, fullDisplay, 1080, 2400), true, true, 360, 800, 48, 8))
+        val reducedDisplay = Geometry.fit(1080, 2400, 360, 748)
+        assertEquals(full, Geometry.crop(Geometry.displayBounds(full, reducedDisplay, 1080, 2400),
+            reducedDisplay, 1080, 2400))
+    }
 }

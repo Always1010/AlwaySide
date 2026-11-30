@@ -17,6 +17,17 @@ internal object AssistantActions {
     const val NONE = "none"
 }
 
+internal enum class CropConfirmation(val value: String, val title: String) {
+    NEAR_RELEASE("confirm", "落点附近确认"),
+    TOP_RIGHT("topRight", "右上角确认"),
+    ON_RELEASE("release", "松手即使用");
+
+    companion object {
+        val choices = entries.associate { it.value to it.title }
+        fun from(value: String?) = entries.firstOrNull { it.value == value } ?: NEAR_RELEASE
+    }
+}
+
 internal data class InteractionConfig(
     val ballSize: Int = 36,
     val ballOpacity: Int = 55,
@@ -28,6 +39,7 @@ internal data class InteractionConfig(
     val defaultPinned: Boolean = false,
     val saveHistoryImages: Boolean = true,
     val autoAskText: Boolean = true,
+    val cropConfirmation: CropConfirmation = CropConfirmation.NEAR_RELEASE,
     val recordingMaxMinutes: Int = RecordingLimits.DEFAULT_MINUTES,
     val recordingStartDelayTenths: Int = 0,
     val collapseFollowUpByDefault: Boolean = true,
@@ -86,6 +98,7 @@ internal class InteractionPreferences(private val context: Context) {
             defaultPinned = prefs.getBoolean("defaultPinned", d.defaultPinned),
             saveHistoryImages = prefs.getBoolean("saveHistoryImages", d.saveHistoryImages),
             autoAskText = prefs.getBoolean("autoAskText", d.autoAskText),
+            cropConfirmation = CropConfirmation.from(prefs.getString("cropConfirmation", null)),
             recordingMaxMinutes = prefs.getInt("recordingMaxMinutes", d.recordingMaxMinutes).coerceIn(0, RecordingLimits.MAX_MINUTES),
             recordingStartDelayTenths = prefs.getInt("recordingStartDelayTenths", d.recordingStartDelayTenths).coerceIn(0, RecordingStartDelay.MAX_TENTHS),
             collapseFollowUpByDefault = prefs.getBoolean("collapseFollowUpByDefault", d.collapseFollowUpByDefault),
@@ -130,6 +143,7 @@ internal class InteractionPreferences(private val context: Context) {
             .putBoolean("autoAskAudio", value.autoAskAudio).putBoolean("rememberWindowPosition", value.rememberWindowPosition)
             .putBoolean("rememberWindowSize", value.rememberWindowSize).putBoolean("defaultPinned", value.defaultPinned)
             .putBoolean("saveHistoryImages", value.saveHistoryImages).putBoolean("autoAskText", value.autoAskText)
+            .putString("cropConfirmation", value.cropConfirmation.value)
             .putInt("recordingMaxMinutes", value.recordingMaxMinutes)
             .putInt("recordingStartDelayTenths", value.recordingStartDelayTenths)
             .putString("recordingLimitAction", value.recordingLimitAction.value)

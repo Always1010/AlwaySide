@@ -1236,25 +1236,48 @@ class AssistantService : Service() {
         restore?.invoke()
         showBubble()
     }
-    private fun showCrop(node:FloatingConversation,frame:CapturedFrame,rotation:Int){
+    private fun showCrop(node: FloatingConversation, frame: CapturedFrame, rotation: Int) {
         if (AssistantPreview.overlays.active) return
         removeBubble();hideUnpinned();removeSelector()
-        val crop=CropView(uiContext,frame.bitmap)
-        lateinit var body:LinearLayout
-        val cancel={
-            if(selector===body) { removeSelector();closeWindow(node);showBubble();applyPendingAppearance() }
+        lateinit var body: CropSelector
+        val cancel: () -> Unit = {
+            if (selector === body) {
+                removeSelector()
+                closeWindow(node)
+                showBubble()
+                applyPendingAppearance()
+            }
         }
-        body=uiContext.column().apply{background=card(BACKGROUND);addView(uiContext.label("拖动选择画面",18f));addView(crop,LinearLayout.LayoutParams(-1,0,1f))
-            action("使用选区",true){val bounds=crop.selectedBounds();val bitmap=crop.selected();if(bounds==null||bitmap==null){toast("请先拖动选择足够大的区域");return@action};node.bounds=bounds;node.sourceSize=frame.bitmap.width to frame.bitmap.height;node.rotation=rotation;node.frame=CapturedFrame(bitmap,frame.capturedAt);node.imageMode=0;removeSelector();showPrepared(node,config.autoAsk("photo"))}
-            action("取消",run=cancel)
+        body = CropSelector(uiContext, frame.bitmap, config.cropConfirmation, onBack = cancel) { bounds ->
+            if (selector === body && nodes[node.kind] === node) {
+                node.bounds = bounds
+                node.sourceSize = frame.bitmap.width to frame.bitmap.height
+                node.rotation = rotation
+                node.frame = frame.copy(bitmap = frame.bitmap.crop(bounds))
+                node.imageMode = 0
+                removeSelector()
+                showPrepared(node, config.autoAsk("photo"))
+            }
         }
-        installOverlayBack(body,cancel)
-        val size=screenSize()
-        val layout=params(size.first,size.second-dp(60),true).apply {
-            softInputMode=WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-        }
-        try{windows.addView(body,layout);selector=body;body.requestFocus()}catch(_:RuntimeException){toast("无法打开框选");showBubble()}
+        showSelector(body, cancel)
     }
+
+    private fun showSelector(body: View, cancel: () -> Unit) {
+        installOverlayBack(body, cancel)
+        val layout = params(-1, -1, true).apply {
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        }
+        try {
+            windows.addView(body, layout)
+            selector = body
+            body.requestFocus()
+        } catch (_: RuntimeException) {
+            toast("无法打开截图窗口")
+            showBubble()
+        }
+    }
+
     private fun startRecording(){
         if(pendingRecordingStart!=null){toast("正在等待开始录音");return}
         if(!recordingReady(requestPermission=true))return

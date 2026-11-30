@@ -388,6 +388,9 @@ internal class SettingsScreen(
         check("autoAskImage", "截图后自动使用默认问题提问", interaction.autoAskImage)
         check("autoAskAudio", "手动结束录音后自动按默认设置处理", interaction.autoAskAudio)
         check("autoAskText", "选中文字后自动提问", interaction.autoAskText)
+        section("框选")
+        choice("cropConfirmation", "框选确认方式", interaction.cropConfirmation.value, CropConfirmation.choices,
+            help = "松手即使用时，同时开启「使用默认提问方式」和「截图后自动使用默认问题提问」会直接发送截图，可能产生费用。")
         section("截图追问", "发送时采集新画面，需开启屏幕共享。\n\n会话中可改为沿用原图或仅发文字。")
         check("autoUpdateImage", "截图追问默认更新当前画面", config.autoUpdateImage)
     }
@@ -677,6 +680,7 @@ internal class SettingsScreen(
             return persist(SettingsUpdate.Choice(SettingsUpdate.ChoiceField.valueOf(name), value))
         return persistInteraction { when (name) {
             "recordingLimitAction" -> it.copy(recordingLimitAction = RecordingLimitAction.from(value))
+            "cropConfirmation" -> it.copy(cropConfirmation = CropConfirmation.from(value))
             else -> error("Unknown choice")
         } }
     }

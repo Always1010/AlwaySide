@@ -10,6 +10,9 @@ internal data class Bounds(val left: Float, val top: Float, val right: Float, va
     val height get() = bottom - top
 }
 internal data class PixelCrop(val x: Int, val y: Int, val width: Int, val height: Int)
+internal data class CropSelection(val pixels: PixelCrop, val endsAtRight: Boolean, val endsAtBottom: Boolean)
+internal data class CropButtonPosition(val left: Int, val top: Int)
+
 internal object Geometry {
     fun fit(imageWidth: Int, imageHeight: Int, viewWidth: Int, viewHeight: Int): Bounds {
         require(imageWidth > 0 && imageHeight > 0 && viewWidth > 0 && viewHeight > 0)
@@ -30,5 +33,39 @@ internal object Geometry {
         val endX = ceil((r-display.left) / display.width * width).toInt().coerceIn(x+1,width)
         val endY = ceil((b-display.top) / display.height * height).toInt().coerceIn(y+1,height)
         return PixelCrop(x,y,endX-x,endY-y)
+    }
+
+    fun displayBounds(crop: PixelCrop, display: Bounds, imageWidth: Int, imageHeight: Int): Bounds {
+        val scaleX = display.width / imageWidth
+        val scaleY = display.height / imageHeight
+        return Bounds(
+            display.left + crop.x * scaleX, display.top + crop.y * scaleY,
+            display.left + (crop.x + crop.width) * scaleX, display.top + (crop.y + crop.height) * scaleY,
+        )
+    }
+
+    /** Position the full touch target outside the crop. A null result calls for an action row. */
+    fun cropButtonPosition(
+        selection: Bounds, endsAtRight: Boolean, endsAtBottom: Boolean,
+        width: Int, height: Int, buttonSize: Int, gap: Int,
+    ): CropButtonPosition? {
+        val maxLeft = width - buttonSize - gap
+        val maxTop = height - buttonSize - gap
+        if (maxLeft < gap || maxTop < gap) return null
+        val endX = if (endsAtRight) selection.right else selection.left
+        val endY = if (endsAtBottom) selection.bottom else selection.top
+        val half = buttonSize / 2f
+        val alignedLeft = (endX - half).toInt().coerceIn(gap, maxLeft)
+        val alignedTop = (endY - half).toInt().coerceIn(gap, maxTop)
+        return listOf(
+            CropButtonPosition(alignedLeft, ceil(selection.bottom + gap).toInt()),
+            CropButtonPosition(ceil(selection.right + gap).toInt(), alignedTop),
+            CropButtonPosition(alignedLeft, floor(selection.top - buttonSize - gap).toInt()),
+            CropButtonPosition(floor(selection.left - buttonSize - gap).toInt(), alignedTop),
+        ).filter { it.left in gap..maxLeft && it.top in gap..maxTop }.minByOrNull {
+            val dx = it.left + half - endX
+            val dy = it.top + half - endY
+            dx * dx + dy * dy
+        }
     }
 }
