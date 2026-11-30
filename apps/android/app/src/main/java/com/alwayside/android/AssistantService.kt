@@ -170,6 +170,7 @@ class AssistantService : Service() {
         var detached = false
         var openingInApp = false
         var discarding = false
+        val isScreenshotDraft: Boolean get() = kind == "photo" && !chat.hasSubmittedQuestion
         var root: AssistantConversationWindow? = null
         var layout: WindowManager.LayoutParams? = null
         var response: LinearLayout? = null
@@ -586,7 +587,7 @@ class AssistantService : Service() {
     private fun requestCaptureConsent(action: String, continuation: (() -> Unit)? = null) {
         if(!alive || AssistantPreview.overlays.active || requestingConsent)return
         val requestId=capturePermissionGate.begin(continuation)
-        removeMenu();hideUnpinned()
+        removeMenu();hideUnpinned(discardDrafts=false)
         try {
             // Keep the visible overlay until startActivity: Android permits this user-initiated
             // launch through SYSTEM_ALERT_WINDOW only while an overlay is actually visible.
@@ -736,7 +737,22 @@ class AssistantService : Service() {
         }
         return FloatingConversation(kind, saved).also { nodes[kind]=it }
     }
-    private fun hideUnpinned(except: FloatingConversation?=null) { nodes.values.filter { it!==except && !it.pinned }.forEach { hideWindow(it) } }
+    private fun hideUnpinned(except: FloatingConversation? = null, discardDrafts: Boolean = true) {
+        nodes.values.filter { it !== except && !it.pinned && it.root != null }.forEach {
+            if (discardDrafts) closeWindow(it) else hideWindow(it)
+        }
+    }
+
+    private fun closeWindow(node: FloatingConversation) {
+        hideWindow(node)
+        if (!node.isScreenshotDraft || node.openingInApp || node.discarding || !nodes.remove(node.kind, node)) return
+        node.detached = true
+        node.chat.close()
+        node.frame = null
+        node.originalFrame = null
+        node.draft = ""
+    }
+
     private fun hideWindow(node: FloatingConversation, stopAudio: Boolean = true) {
         node.readingImageDialog?.dismiss();node.readingImageDialog=null
         node.root?.let { if(stopAudio)getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken,0);runCatching { it.detach() } }
@@ -767,7 +783,7 @@ class AssistantService : Service() {
             y=if(config.rememberWindowPosition&&saved!=null)((size.second-height-dp(60))*saved.yFraction).toInt()+dp(8) else (size.second-height-dp(32))/2
         }
         clamp(layout)
-        val root=AssistantConversationWindow(uiContext,node.pinned) { if(!node.pinned && node.readingImageDialog?.isShowing!=true) hideWindow(node) }.apply { background=outlinedCard(BACKGROUND,15);elevation=dp(8).toFloat();clipToOutline=true }
+        val root=AssistantConversationWindow(uiContext,node.pinned) { if(!node.pinned && node.readingImageDialog?.isShowing!=true) closeWindow(node) }.apply { background=outlinedCard(BACKGROUND,15);elevation=dp(8).toFloat();clipToOutline=true }
         root.isFocusableInTouchMode=true
         val presentation=AssistantWindowViews(uiContext,when(node.kind){"photo"->"截图问答";"audio"->"听一段";else->"文字问答"},
             node.kind=="photo",AssistantWindowActions(
@@ -923,6 +939,7 @@ class AssistantService : Service() {
     private fun toggleFavorite(node:FloatingConversation){
         if(!alive||node.detached||node.discarding)return
         if(node.awaitingAudioApproval){toast("请先保留或丢弃本段录音");return}
+        if(node.isScreenshotDraft){toast("提交问题后可收藏");return}
         runCatching {
             val store=HistoryStore(this)
             var stored=store.summary(node.chat.conversationId)
@@ -1084,8 +1101,11 @@ class AssistantService : Service() {
     private fun imageDescription(node:FloatingConversation):String{val f=node.frame?:return "无可用截图";if(f.capturedAt==0L)return "历史截图";return "${if(node.bounds!=null)"选区" else "截图"} ${SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(Date(f.capturedAt))}"}
     private fun archivePrepared(node:FloatingConversation){
         node.clip?.file?.let { StorageRuntime.get(this).register(it, "temporary", node.chat.conversationId) }
-        runCatching{HistoryStore(this).save(node.chat.snapshot().copy(title=when(node.kind){"photo"->"截图待提问";"audio"->"音频待提问";else->node.chat.sourceText.take(60)},evidence=when(node.kind){"photo"->imageDescription(node);"audio"->"内部录音，等待提问";else->"选中文字"},status="等待提问"))}.onFailure{toast("本机历史保存失败，请检查存储空间")}
-        persistImage(node)
+        val audio = node.kind == "audio"
+        val title = if (audio) "音频待提问" else node.chat.sourceText.take(60)
+        val evidence = if (audio) "内部录音，等待提问" else "选中文字"
+        runCatching { HistoryStore(this).save(node.chat.snapshot().copy(title = title, evidence = evidence, status = "等待提问")) }
+            .onFailure { toast("本机历史保存失败，请检查存储空间") }
         persistAudio(node)
     }
     private fun persistAudio(node:FloatingConversation){
@@ -1115,27 +1135,16 @@ class AssistantService : Service() {
             runCatching{input.close()};toast("音频未保存，请检查本机存储")
         }
     }
-    private fun persistImage(node:FloatingConversation){
-        val bitmap=node.frame?.bitmap?:return
-        if(node.originalFrame==null)node.originalFrame=node.frame
-        val original=node.originalFrame!!.bitmap
-        if(!preferences.load().saveHistoryImages)return
-        val id=node.chat.conversationId
-        val usage = Any()
-        ConversationUsage.update(usage, id)
-        mediaWorker.execute{
-            runCatching{
-                val history=HistoryStore(this);val media=ConversationMediaStore(this)
-                if(preferences.load().saveHistoryImages&&history.summary(id)!=null){
-                    media.saveImages(id,original,bitmap)
-                    if(!preferences.load().saveHistoryImages||history.summary(id)==null)media.deleteImage(id)
-                }
-            }.onFailure{error->main.post{if(alive)toast("回答可继续，但图片未保存：${error.message?:"存储失败"}")}}
-            ConversationUsage.update(usage, null)
+    private fun persistImage(node: FloatingConversation) {
+        val frame = node.frame ?: return
+        val original = node.originalFrame ?: frame.also { node.originalFrame = it }
+        ConversationMediaStore(this).archiveSubmittedImages(node.chat.conversationId, original.bitmap, frame.bitmap, mediaWorker) {
+            error -> main.post { if (alive) toast("回答可继续，但图片未保存：${error.message ?: "存储失败"}") }
         }
     }
     private fun showPrepared(node:FloatingConversation,autoAsk:Boolean) {
-        archivePrepared(node);showWindow(node,focusQuestion=!autoAsk)
+        if (node.kind == "photo") node.originalFrame = node.frame else archivePrepared(node)
+        showWindow(node,focusQuestion=!autoAsk)
         if(autoAsk)submitDefault(node)
     }
     private fun submitDefault(node:FloatingConversation){val c=readApiConfig(node)?:return;node.automaticFirstQuestion=true;sendQuestion(node,when(node.kind){"photo"->c.defaultQuestion;"audio"->c.audioQuestion;else->c.textQuestion},c,useDefaultAudioOutput=true)}
@@ -1209,8 +1218,12 @@ class AssistantService : Service() {
                     result.fold(onSuccess={frame->
                         if(screenRotation()!=rotation||(oldBounds!=null&&(oldSize!=(frame.bitmap.width to frame.bitmap.height)||oldRotation!=rotation))){toast("屏幕尺寸或方向变化，请重新框选");showWindow(node);return@fold}
                         if(!reuse){node.bounds=null;node.sourceSize=null;node.rotation=null}
-                        node.frame=if(oldBounds==null)frame else CapturedFrame(Bitmap.createBitmap(frame.bitmap,oldBounds.x,oldBounds.y,oldBounds.width,oldBounds.height),frame.capturedAt)
-                        if(crop)showCrop(node,frame,rotation) else{node.sourceImage?.setImageBitmap(node.frame?.bitmap);after()}
+                        if (crop) showCrop(node,frame,rotation)
+                        else {
+                            node.frame=if(oldBounds==null)frame else CapturedFrame(Bitmap.createBitmap(frame.bitmap,oldBounds.x,oldBounds.y,oldBounds.width,oldBounds.height),frame.capturedAt)
+                            node.sourceImage?.setImageBitmap(node.frame?.bitmap)
+                            after()
+                        }
                     },onFailure={toast(it.message?:"取图失败，请重试");if(reuse)showWindow(node)})
                 }
             },CAPTURE_SETTLE_MS)
@@ -1229,7 +1242,7 @@ class AssistantService : Service() {
         val crop=CropView(uiContext,frame.bitmap)
         lateinit var body:LinearLayout
         val cancel={
-            if(selector===body) { removeSelector();node.frame=null;showBubble();applyPendingAppearance() }
+            if(selector===body) { removeSelector();closeWindow(node);showBubble();applyPendingAppearance() }
         }
         body=uiContext.column().apply{background=card(BACKGROUND);addView(uiContext.label("拖动选择画面",18f));addView(crop,LinearLayout.LayoutParams(-1,0,1f))
             action("使用选区",true){val bounds=crop.selectedBounds();val bitmap=crop.selected();if(bounds==null||bitmap==null){toast("请先拖动选择足够大的区域");return@action};node.bounds=bounds;node.sourceSize=frame.bitmap.width to frame.bitmap.height;node.rotation=rotation;node.frame=CapturedFrame(bitmap,frame.capturedAt);node.imageMode=0;removeSelector();showPrepared(node,config.autoAsk("photo"))}
@@ -1397,7 +1410,7 @@ class AssistantService : Service() {
         },node.clip,node.draft,node.webSearchOverride,node.originalFrame?.bitmap ?: node.frame?.bitmap,node.imageMode!=2,
             restore={ state ->
                 // Never replace a newer capture, restart a stopped service, or copy stale history.
-                if(!alive || nodes.containsKey(node.kind)) false else {
+                if(!alive || nodes.containsKey(node.kind) || node.isScreenshotDraft) false else {
                     node.draft=state.draft;node.webSearchOverride=state.webSearchOverride
                     node.imageMode=if(!state.reuseImage)2 else if(node.imageMode==2)0 else node.imageMode
                     node.detached=false;node.openingInApp=false

@@ -513,20 +513,21 @@ internal class ChatScreen(
     }
 
     private fun renderCollectionActions() {
-        toolbar.menu.findItem(10)?.isEnabled = ready
+        val canSave = ready && !isUnsubmittedScreenshot
+        toolbar.menu.findItem(10)?.isEnabled = canSave
         val label = if (favorite) "取消收藏" else "收藏会话"
         toolbar.menu.findItem(4)?.apply {
             icon = prototypeIcon(if (favorite) R.drawable.ic_star_filled else R.drawable.ic_line_star)
             iconTintList = android.content.res.ColorStateList.valueOf(if (favorite) ACCENT else INK)
             title = label; contentDescription = label; tooltipText = label
-            isEnabled = ready && (openedStoredRecord || session.messages.isNotEmpty() ||
+            isEnabled = canSave && (openedStoredRecord || session.messages.isNotEmpty() ||
                 session.question.isNotBlank() || session.transcript.isNotBlank() || session.sourceText.isNotBlank())
         }
         toolbar.menu.findItem(5)?.isVisible = ready && favorite
     }
 
     private fun toggleFavorite() {
-        if (!ready) return
+        if (!ready || isUnsubmittedScreenshot) return
         runCatching {
             var stored = collectionStore.summary(session.conversationId)
             if (stored == null) {
@@ -542,7 +543,7 @@ internal class ChatScreen(
     }
 
     private fun renameConversation() {
-        if (!ready || closing) return
+        if (!ready || closing || isUnsubmittedScreenshot) return
         activity.showConversationTitleDialog(session.title) { title ->
             if (closing) error("请重新打开聊天后修改标题")
             if (collectionStore.summary(session.conversationId) == null) collectionStore.save(session.snapshot())
@@ -690,6 +691,9 @@ internal class ChatScreen(
         return changed
     }
 
+    private val isUnsubmittedScreenshot: Boolean
+        get() = handoff != null && session.kind == "photo" && !session.hasSubmittedQuestion
+
     private fun submit() {
         if (!ready || session.busy) return
         val text = composer.text.toString().trim()
@@ -718,7 +722,17 @@ internal class ChatScreen(
                 else -> "仅文字"
             }
             restoredStatus = ""
+            val firstScreenshot = isUnsubmittedScreenshot
             session.submit(config, text, attachment, label, pendingAudioFile, useDefaultAudioOutput = false)
+            if (firstScreenshot) image?.let { current ->
+                ConversationMediaStore(applicationContext).archiveSubmittedImages(
+                    session.conversationId, originalImage ?: current, current,
+                ) { error ->
+                    activity.runOnUiThread {
+                        if (!closing) toast("回答可继续，但图片未保存：${error.message ?: "存储失败"}")
+                    }
+                }
+            }
             composer.text?.clear()
         } catch (error: Exception) {
             toast(error.message?.take(180) ?: "发送失败，请检查 API 设置")

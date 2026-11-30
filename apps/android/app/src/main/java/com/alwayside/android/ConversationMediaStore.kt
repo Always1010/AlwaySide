@@ -7,6 +7,8 @@ import android.util.AtomicFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /** Optional media archive, isolated from credentials, JSON and Android backup. */
 internal class ConversationMediaStore(private val context: Context) {
@@ -25,6 +27,36 @@ internal class ConversationMediaStore(private val context: Context) {
     }
     fun deleteAudioFile(id: String) = audio.delete(id)
     fun delete(id: String) { deleteImage(id); deleteAudio(id) }
+
+    fun archiveSubmittedImages(
+        id: String, original: Bitmap, current: Bitmap, worker: Executor = imageWorker,
+        onFailure: (Exception) -> Unit,
+    ) {
+        val preferences = InteractionPreferences(context)
+        if (!preferences.load().saveHistoryImages) return
+        val usage = Any()
+        ConversationUsage.update(usage, id)
+        try {
+            worker.execute {
+                try {
+                    val history = HistoryStore(context)
+                    // The first request queues the history record before the image can be saved.
+                    history.awaitQueuedWrites()
+                    if (preferences.load().saveHistoryImages && history.summary(id) != null) {
+                        saveImages(id, original, current)
+                        if (!preferences.load().saveHistoryImages || history.summary(id) == null) deleteImage(id)
+                    }
+                } catch (error: Exception) {
+                    onFailure(error)
+                } finally {
+                    ConversationUsage.update(usage, null)
+                }
+            }
+        } catch (error: Exception) {
+            ConversationUsage.update(usage, null)
+            onFailure(error)
+        }
+    }
 
     fun saveImages(id: String, original: Bitmap, current: Bitmap) = synchronized(lock) {
         val first = imageFile(id, original = true)
@@ -97,6 +129,7 @@ internal class ConversationMediaStore(private val context: Context) {
 
     private companion object {
         val lock = Any()
+        val imageWorker = Executors.newSingleThreadExecutor()
         const val MAX_IMAGE_BYTES = 4L * 1024 * 1024
     }
 }

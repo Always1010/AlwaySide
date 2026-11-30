@@ -39,6 +39,9 @@ internal class HistoryStore(private val context: Context) {
     fun saveAsync(value: StoredConversation, failed: (Exception) -> Unit) {
         repository.pending.submit(value.id, { save(value) }, failed, value.updatedAt)
     }
+    fun awaitQueuedWrites() {
+        writer.submit {}.get()
+    }
     fun setHistoryLimit(limit: Int) = change {
         require(limit > 0) { "历史数量须大于 0" }
         HistoryCollection.retain(it.copy(historyLimit = limit), protectedIds = ConversationUsage.ids())
