@@ -9,6 +9,7 @@ internal object HistorySummary {
             title = ConversationTitle.resolve(value.title, value.messages, value.customTitle), messages = emptyList(),
             evidence = preview.take(180), transcript = "", sourceText = "", status = value.status.take(180),
             tags = value.tags.toList(),
+            lastCompletedAt = value.lastCompletedAt ?: value.takeIf { it.messages.isNotEmpty() }?.completionTime,
         )
     }
 

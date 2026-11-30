@@ -81,6 +81,23 @@ internal class HistoryFiles(
 
     fun find(id: String): StoredConversation? = loadIndex().conversations.find { it.id == id }?.let(::readRecord)
 
+    fun latestCompleted(excludedIds: Set<String>): StoredConversation? {
+        var latest: StoredConversation? = null
+        var time = 0L
+        for (summary in loadIndex().conversations) {
+            // The content update time bounds the last completion time.
+            if (summary.updatedAt <= time) break
+            if (summary.id in excludedIds) continue
+            // Older summaries did not record whether the body contains an assistant reply.
+            val completedAt = summary.lastCompletedAt ?: readRecord(summary).completionTime
+            if (completedAt > time) {
+                time = completedAt
+                latest = summary.copy(lastCompletedAt = completedAt)
+            }
+        }
+        return latest
+    }
+
     private fun readRecord(summary: StoredConversation): StoredConversation {
         val name = references[summary.id] ?: error("会话索引缺失")
         val bytes = files.read(name) ?: error("会话文件缺失，未修改历史记录")

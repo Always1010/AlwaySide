@@ -51,6 +51,9 @@ internal data class StoredConversation(
     val historyEnteredAt: Long = 0,
     val tags: List<String> = emptyList(),
     val customTitle: String = "",
+    val lastCompletedAt: Long? = null,
 ) {
     val isFavorite: Boolean get() = favoriteAt > 0
+    val completionTime: Long get() = lastCompletedAt
+        ?: if (messages.any { it.role == "assistant" }) updatedAt else 0L
 }

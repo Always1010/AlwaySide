@@ -17,6 +17,7 @@ internal object HistoryArchive {
             "status" to value.status, "sourceText" to value.sourceText,
             "favoriteAt" to value.favoriteAt, "historyEnteredAt" to value.historyEnteredAt,
             "tags" to value.tags,
+            "lastCompletedAt" to value.lastCompletedAt,
         )
     }
 
@@ -53,7 +54,8 @@ internal object HistoryArchive {
             entry["transcript"] as? String ?: "", entry["kind"] as? String ?: "text",
             entry["status"] as? String ?: "已完成", entry["sourceText"] as? String ?: "",
             (entry["favoriteAt"] as? Number)?.toLong() ?: 0,
-            (entry["historyEnteredAt"] as? Number)?.toLong() ?: 0, tags, customTitle).also(::validate)
+            (entry["historyEnteredAt"] as? Number)?.toLong() ?: 0, tags, customTitle,
+            (entry["lastCompletedAt"] as? Number)?.toLong()).also(::validate)
     }
 
     fun validate(value: StoredConversation) {
@@ -62,6 +64,7 @@ internal object HistoryArchive {
         require(value.messages.all { it.role in setOf("user", "assistant", "system") }) { "会话角色无效" }
         require(value.kind in setOf("photo", "audio", "text")) { "会话类型无效" }
         require(value.favoriteAt >= 0 && value.historyEnteredAt >= 0) { "会话时间无效" }
+        require(value.lastCompletedAt?.let { it in 0..value.updatedAt } != false) { "回复完成时间无效" }
         require(value.tags.distinct().size == value.tags.size) { "会话标签重复" }
         value.tags.forEach(HistoryCollection::validateTag)
     }

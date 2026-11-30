@@ -46,6 +46,7 @@ internal class ChatSession(
     val conversationId: String get() = id
     var kind = "text"; private set
     private var updatedAt = System.currentTimeMillis()
+    var lastCompletedAt = 0L; private set
     private var cachedAudio: Pair<String, String>? = null
     val messages = mutableListOf<ChatMessage>()
     var phase = ChatRequestPhase.READY; private set
@@ -73,6 +74,7 @@ internal class ChatSession(
         notifyChanged()
     }
     val canRetry get() = !busy && retry != null
+    val hasSubmittedQuestion: Boolean get() = question.isNotBlank() || messages.any { it.role == "user" || it.role == "assistant" }
     private data class Request(val config: AppConfig, val history: List<ChatMessage>, val question: String,
         val image: Bitmap?, val evidence: String, val audio: File?, val transcript: String, val sourceText: String,
         val subtitles: AudioQuestionSubtitles? = null, val continuationCount: Int = 0, val continuationPrefix: String = "")
@@ -224,6 +226,7 @@ internal class ChatSession(
         id = saved?.id ?: UUID.randomUUID().toString()
         this.kind = saved?.kind ?: kind
         updatedAt = saved?.updatedAt ?: System.currentTimeMillis()
+        lastCompletedAt = saved?.completionTime ?: 0L
         messages.clear(); messages.addAll(saved?.messages.orEmpty())
         customTitle = saved?.customTitle.orEmpty()
         answerTitle = if (saved != null && saved.messages.any { it.role == "assistant" })
@@ -243,11 +246,12 @@ internal class ChatSession(
         val pending = if (question.isNotBlank()) listOf(ChatMessage("user", question, evidence)) else emptyList()
         val all = messages.toList() + pending
         return StoredConversation(id, updatedAt, title, all, evidence, transcript, kind, status, sourceText,
-            customTitle = currentCustomTitle())
+            customTitle = currentCustomTitle(), lastCompletedAt = lastCompletedAt)
     }
     private fun archive() {
         if (busy) ConversationUsage.update(usageToken, id)
         updatedAt = maxOf(System.currentTimeMillis(), updatedAt + 1)
+        if (phase == ChatRequestPhase.COMPLETED) lastCompletedAt = updatedAt
         val value = snapshot()
         val asynchronous = saveHistoryAsync
         if (asynchronous == null) {

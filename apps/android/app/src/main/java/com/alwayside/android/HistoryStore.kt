@@ -28,6 +28,7 @@ internal class HistoryStore(private val context: Context) {
     fun list(): List<StoredConversation> = index().conversations
     fun summary(id: String): StoredConversation? = index().conversations.find { it.id == id }
     fun find(id: String): StoredConversation? = synchronized(lock) { files.find(id) }
+    fun latestCompleted(excludedIds: Set<String>): StoredConversation? = synchronized(lock) { files.latestCompleted(excludedIds) }
     fun historyLimit(): Int = index().historyLimit
     fun tags(): List<String> = index().tags
 

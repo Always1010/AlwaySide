@@ -41,6 +41,9 @@ class MainActivity : ThemedActivity() {
     private var leaveSettingsConfirmation: AlertDialog? = null
     private var pendingChatState: Bundle? = null
     private var pendingRetainedChat: ChatScreen.RetainedConversation? = null
+    private val ownsConversation: (String) -> Boolean = { id ->
+        chatScreen?.matches(id) == true || pendingRetainedChat?.session?.conversationId == id
+    }
     private var historyScroll: ScrollView? = null
     private var historyY = 0
     private var historyScreen: HistoryListScreen? = null
@@ -104,6 +107,7 @@ class MainActivity : ThemedActivity() {
         pendingSettings=retained?.settings; pendingPreparationSettings=retained?.preparationSettings
         preparationSettingsPage=savedInstanceState?.getString("preparation_settings_page") ?: retained?.preparationSettings?.page ?: "API"
         pendingChatState=savedInstanceState?.getBundle("chat"); pendingRetainedChat=retained?.chat
+        ActiveConversationBridge.appOwnsConversation = ownsConversation
         // Restoring a tutorial must not construct its background chat/provider or decrypt settings.
         if(navigation.hasChat && navigation.current != AppPage.TUTORIAL) restoreChat()
         if(navigation.current == AppPage.SETTINGS) createSettings(restoredSettingsPage)
@@ -333,6 +337,7 @@ class MainActivity : ThemedActivity() {
     private fun openChat(id: String?,autoAskText: Boolean = false,openSubtitles: Boolean = false): Unit = leaveSettings {
         historyScreen?.prepareToLeave()
         hideKeyboard()
+        if (id != null && chatScreen == null && pendingRetainedChat?.session?.conversationId == id) restoreChat()
         if(chatScreen?.matches(id) != true) {
             discardPendingChat()
             chatScreen?.dispose();chatScreen=createChat(id=id,autoAskText=autoAskText)
@@ -538,6 +543,7 @@ class MainActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        if (ActiveConversationBridge.appOwnsConversation === ownsConversation) ActiveConversationBridge.appOwnsConversation = null
         leaveSettingsConfirmation?.dismiss();leaveSettingsConfirmation=null
         dismissSlidePreview(clearLesson = false)
         previewEntryDialog?.dismiss(); previewEntryDialog = null

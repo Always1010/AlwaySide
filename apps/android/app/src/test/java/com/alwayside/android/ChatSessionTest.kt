@@ -61,6 +61,26 @@ class ChatSessionTest {
         h.session.close()
     }
 
+    @Test fun recentCompletionTimeChangesOnlyAfterAnAnswerFinishes() {
+        val h = Harness()
+        h.session.submit(h.config, "第一次提问", null, "text")
+        assertEquals(0L, h.session.lastCompletedAt)
+        h.worker.runNext(); h.drainMain()
+        val completedAt = h.session.lastCompletedAt
+        assertTrue(completedAt > 0L)
+        assertEquals(completedAt, h.saved.single().lastCompletedAt)
+
+        h.gateway.response = { throw java.io.IOException("offline") }
+        h.session.submit(h.config, "追问", null, "text")
+        h.worker.runNext(); h.drainMain()
+        assertEquals(ChatRequestPhase.FAILED, h.session.phase)
+        assertEquals(completedAt, h.saved.single().lastCompletedAt)
+        assertTrue(h.saved.single().updatedAt > completedAt)
+        h.session.newConversation(h.saved.single())
+        assertEquals(completedAt, h.session.lastCompletedAt)
+        h.session.close()
+    }
+
     @Test fun unavailableFloatingOwnerFallsBackToClosingOnceAndCannotRestoreDisposedConversation() {
         val h = Harness()
         h.session.submit(h.config, "待完成请求", null, "text")

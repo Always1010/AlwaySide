@@ -49,6 +49,30 @@ class HistoryFilesTest {
             "conversations" to values.map { HistoryArchive.record(it) - "favoriteAt" - "historyEnteredAt" - "tags" }))
     }
 
+    @Test fun recentConversationUsesCompletionTimeAndSkipsDraftsAndExcludedRecords() {
+        val draft = StoredConversation("draft", 90L, "待提问", emptyList(), "截图")
+        val waiting = value("waiting", 80L).copy(lastCompletedAt = 0L, messages = listOf(ChatMessage("user", "提问")))
+        val older = value("older", 70L).copy(lastCompletedAt = 10L)
+        val recent = value("recent", 50L).copy(lastCompletedAt = 30L)
+        val legacy = value("legacy", 20L)
+        val disk = Disk()
+        val files = repository(disk)
+        files.commit(files.loadIndex(), HistoryState(listOf(draft, waiting, older, recent, legacy)))
+
+        // Model an existing v3 index whose summaries predate completion timestamps.
+        val manifest = decode(disk.values.getValue(HistoryFiles.MANIFEST))
+        val records = (manifest.getValue("records") as List<*>).map { raw ->
+            val record = raw as Map<*, *>
+            if (record["id"] == legacy.id) record + ("summary" to (record["summary"] as Map<*, *>).minus("lastCompletedAt")) else record
+        }
+        disk.values[HistoryFiles.MANIFEST] = encode(manifest + ("records" to records))
+
+        val reloaded = repository(disk)
+        assertEquals(recent.id, reloaded.latestCompleted(emptySet())?.id)
+        assertEquals(legacy.id, reloaded.latestCompleted(setOf(recent.id))?.id)
+        assertNull(reloaded.latestCompleted(setOf(recent.id, legacy.id, older.id)))
+    }
+
     @Test fun migratesAllLegacyBodiesWithoutApplyingNewRetentionAndPreservesSettingsOnReload() {
         val disk = Disk()
         val legacy = (1L..501L).map { value("old-$it", it) }

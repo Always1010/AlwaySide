@@ -92,7 +92,6 @@ class AssistantService : Service() {
     private val subtitleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         main.post { if(alive)nodes.values.toList().forEach { refresh(it) } }
     }
-    private var lastKind = "photo"
     private val taps = TapSequence()
     private var burstRecording = false
     private var burstConfig = InteractionConfig()
@@ -148,7 +147,7 @@ class AssistantService : Service() {
         }
     }
 
-    private inner class FloatingConversation(val kind: String) {
+    private inner class FloatingConversation(val kind: String, saved: StoredConversation? = null) {
         lateinit var chat: ChatSession
         var frame: CapturedFrame? = null
         var originalFrame: CapturedFrame? = null
@@ -201,7 +200,7 @@ class AssistantService : Service() {
         var imageReadingBound = false
         init {
             chat = ChatSession(this@AssistantService) { refresh(this) }
-            chat.newConversation(kind = kind)
+            chat.newConversation(saved, kind)
             pinned = config.defaultPinned
             apiSnapshot = runCatching { SettingsStore(this@AssistantService).load() }.getOrNull()
             searchDefault = apiSnapshot?.webSearch ?: false
@@ -419,7 +418,6 @@ class AssistantService : Service() {
         uiContext.baseContext = AppAppearance.themedContext(this)
         val hadMenu = menu != null
         val ball = bubbleLayout?.let { WindowManager.LayoutParams().apply { copyFrom(it) } }
-        val recentKind = lastKind
         val shown = nodes.values.filter { it.root != null }.map { node ->
             val layout = WindowManager.LayoutParams().apply { copyFrom(node.layout!!) }
             Triple(node, layout, node.scroll?.scrollY ?: 0)
@@ -441,7 +439,6 @@ class AssistantService : Service() {
             }
             node.scroll?.let { scroll -> scroll.post { if (node.scroll === scroll) scroll.scrollTo(0, scrollY) } }
         }
-        lastKind = recentKind
         showBubble()
         if (ball != null) bubble?.let { view ->
             bubbleLayout?.let { layout -> layout.x = ball.x; layout.y = constrainBubbleY(ball.y, screenSize().second); runCatching { windows.updateViewLayout(view, layout) } }
@@ -577,7 +574,7 @@ class AssistantService : Service() {
             AssistantActions.END_AUDIO -> if (recordingActive) finishRecording(false) else toast("当前没有录音")
             AssistantActions.CANCEL_AUDIO -> cancelRecording(true)
             AssistantActions.MENU -> showMenu()
-            AssistantActions.LAST -> nodes[lastKind]?.let { showWindow(it) } ?: toast("还没有悬浮会话，先截图或听一段")
+            AssistantActions.LAST -> showRecentConversation()
             AssistantActions.HISTORY -> openApplication(AppPage.HISTORY)
             AssistantActions.SETTINGS -> openApplication(AppPage.SETTINGS)
         }
@@ -685,13 +682,59 @@ class AssistantService : Service() {
             config=preferences.load();toast("无法保存菜单选项，请重试");showMenu(preserveWindows=true)
         }
     }
-    private fun fresh(kind: String): FloatingConversation {
+    private fun showRecentConversation() {
+        if (gathering || selector != null) return
+        try {
+            val history = HistoryStore(this)
+            val catalog = StorageRuntime.get(this).catalog
+            val live = nodes.values
+                .filter { !it.discarding && it.chat.lastCompletedAt > 0L }
+                .sortedByDescending { it.chat.lastCompletedAt }
+                .firstOrNull { !catalog.isDeleted(it.chat.conversationId) }
+            val excludedIds = nodes.values.filter { it.discarding }.map { it.chat.conversationId }.toSet()
+            val recent = history.latestCompleted(excludedIds)
+            if (live != null && live.chat.lastCompletedAt >= (recent?.completionTime ?: 0L)) {
+                showWindow(live)
+                return
+            }
+            if (recent == null) {
+                toast("还没有已完成的对话")
+                return
+            }
+            val current = nodes[recent.kind]
+            val occupied = current != null &&
+                (current.root != null || current.openingInApp || current.discarding || current.chat.hasSubmittedQuestion)
+            if (recent.kind == "audio" || occupied || ActiveConversationBridge.appOwnsConversation?.invoke(recent.id) == true) {
+                // The app can restore audio and reuse its existing session for this record.
+                startActivity(AppEntry.intent(this, AppPage.CHAT, recent.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            val saved = history.find(recent.id) ?: run {
+                toast("这段对话已不再保留")
+                return
+            }
+            val node = fresh(saved.kind, saved)
+            if (saved.kind == "photo") {
+                runCatching { ConversationMediaStore(this).loadImages(saved.id) }
+                    .onSuccess { (original, current) ->
+                        node.originalFrame = original?.let { CapturedFrame(it, 0L) }
+                        node.frame = if (current === original) node.originalFrame else current?.let { CapturedFrame(it, 0L) }
+                    }.onFailure { toast("历史图片暂不可读") }
+                node.imageMode = if (node.frame == null) 2 else 0
+            }
+            showWindow(node)
+        } catch (_: Exception) {
+            toast("无法打开最近对话，请从对话记录重试")
+        }
+    }
+
+    private fun fresh(kind: String, saved: StoredConversation? = null): FloatingConversation {
         nodes.remove(kind)?.let { old ->
             hideWindow(old)
             if (old.chat.busy) { old.chat.cancel(); toast("已停止上一条同类请求，开始新会话") }
             old.chat.close(); old.clip?.file?.let { ActiveConversationBridge.releaseAudio(it); ChatAudioPlayback.deleteTemporaryAudio(it) }
         }
-        return FloatingConversation(kind).also { nodes[kind]=it;lastKind=kind }
+        return FloatingConversation(kind, saved).also { nodes[kind]=it }
     }
     private fun hideUnpinned(except: FloatingConversation?=null) { nodes.values.filter { it!==except && !it.pinned }.forEach { hideWindow(it) } }
     private fun hideWindow(node: FloatingConversation, stopAudio: Boolean = true) {
@@ -711,7 +754,7 @@ class AssistantService : Service() {
     private fun showWindow(node: FloatingConversation, restoredLayout: WindowManager.LayoutParams? = null, focusQuestion: Boolean = false) {
         if (!alive || node.detached || gathering) return
         if (AssistantPreview.overlays.active) { deferredPreviewWindows[node.kind] = node to focusQuestion; return }
-        removeMenu();removeSelector();if(restoredLayout==null)hideUnpinned(node);hideWindow(node,stopAudio=restoredLayout==null);lastKind=node.kind
+        removeMenu();removeSelector();if(restoredLayout==null)hideUnpinned(node);hideWindow(node,stopAudio=restoredLayout==null)
         config=preferences.load()
         // Theme/configuration rebuilds retain the current state; a fresh invocation uses the preference.
         if(restoredLayout==null)node.composerExpanded=focusQuestion||!config.collapseFollowUpByDefault
@@ -1038,7 +1081,7 @@ class AssistantService : Service() {
         }
         while(container.childCount>visible.size)container.removeViewAt(container.childCount-1)
     }
-    private fun imageDescription(node:FloatingConversation):String{val f=node.frame?:return "无可用截图";return "${if(node.bounds!=null)"选区" else "截图"} ${SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(Date(f.capturedAt))}"}
+    private fun imageDescription(node:FloatingConversation):String{val f=node.frame?:return "无可用截图";if(f.capturedAt==0L)return "历史截图";return "${if(node.bounds!=null)"选区" else "截图"} ${SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(Date(f.capturedAt))}"}
     private fun archivePrepared(node:FloatingConversation){
         node.clip?.file?.let { StorageRuntime.get(this).register(it, "temporary", node.chat.conversationId) }
         runCatching{HistoryStore(this).save(node.chat.snapshot().copy(title=when(node.kind){"photo"->"截图待提问";"audio"->"音频待提问";else->node.chat.sourceText.take(60)},evidence=when(node.kind){"photo"->imageDescription(node);"audio"->"内部录音，等待提问";else->"选中文字"},status="等待提问"))}.onFailure{toast("本机历史保存失败，请检查存储空间")}
@@ -1299,7 +1342,6 @@ class AssistantService : Service() {
                     previewWindows=previewWindows.filterNot { it.first===node }
                     node.draft="";node.frame=null;node.originalFrame=null;node.clip=null
                     temporaryAudio?.let(ActiveConversationBridge::releaseAudio)
-                    if(lastKind==node.kind&&nodes[lastKind]==null)lastKind=nodes.keys.lastOrNull() ?: "photo"
                     ProbeState.requesting=nodes.values.any { it.chat.busy }
                     bubbleVisual?.working=ProbeState.requesting
                     if(alive){ProbeState.lastEvent="已丢弃当前对话";toast(ProbeState.lastEvent);showBubble()}
