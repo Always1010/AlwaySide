@@ -11,6 +11,7 @@ import android.os.*
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
@@ -71,6 +72,19 @@ class AssistantService : Service() {
     private var restoreCaptureWindows: (() -> Unit)? = null
     private enum class ScreenshotMode(val action: String) {
         SCREEN(AssistantActions.SCREEN), CROP(AssistantActions.CROP), SCROLL(AssistantActions.SCROLL),
+    }
+    private class CropCaptureTiming(private val entry: String) {
+        private val startedAt = SystemClock.uptimeMillis()
+        var overlaysRemovedAt = 0L
+        var frameRequestedAt = 0L
+        var frameReceivedAt = 0L
+
+        fun firstDraw() {
+            val drawnAt = SystemClock.uptimeMillis()
+            Log.d("CropCapture", "entry=$entry detachMs=${overlaysRemovedAt - startedAt} " +
+                "settleMs=${frameRequestedAt - overlaysRemovedAt} frameMs=${frameReceivedAt - frameRequestedAt} " +
+                "previewDrawMs=${drawnAt - frameReceivedAt} totalMs=${drawnAt - startedAt}")
+        }
     }
     private var recorder: PlaybackRecorder? = null
     private var pendingRecordingStart: Runnable? = null
@@ -291,7 +305,7 @@ class AssistantService : Service() {
             if(requestedAction in AssistantActions.captureActions) {
                 // The permission bridge delivers only as it leaves, with its close animation disabled.
                 // A screenshot additionally waits for two compositor frames before sampling a fresh frame.
-                main.post { if(alive) { if(continuation!=null)continuation() else dispatchAction(requestedAction!!) } }
+                main.post { if(alive) { if(continuation!=null)continuation() else dispatchAction(requestedAction!!, cropEntry = "after-consent") } }
             }
             if (intent?.action == TEXT) {
                 val selected = intent.getStringExtra("selectedText").orEmpty().trim().take(12000)
@@ -587,12 +601,12 @@ class AssistantService : Service() {
         try { windows.addView(view, layout); bubble = view; bubbleVisual = glyph; bubbleLayout = layout }
         catch (_: RuntimeException) { toast("悬浮权限不可用，请从应用重新开启"); stopSelf() }
     }
-    private fun dispatchAction(action: String) {
+    private fun dispatchAction(action: String, cropEntry: String = "shortcut") {
         if (!alive || AssistantPreview.overlays.active || gathering) return
         removeMenu()
         when (action) {
             AssistantActions.SCREEN -> captureNew(ScreenshotMode.SCREEN)
-            AssistantActions.CROP -> captureNew(ScreenshotMode.CROP)
+            AssistantActions.CROP -> captureNew(ScreenshotMode.CROP, cropEntry = cropEntry)
             AssistantActions.SCROLL -> captureNew(ScreenshotMode.SCROLL)
             AssistantActions.AUDIO -> if (recordingActive) finishRecording(false) else startRecording()
             AssistantActions.START_AUDIO -> if (recorder == null) startRecording() else toast("已经在录音中")
@@ -650,7 +664,7 @@ class AssistantService : Service() {
                 AssistantMenuAction.SCREEN -> captureNew(ScreenshotMode.SCREEN)
                 AssistantMenuAction.AUDIO -> if(recordingActive)finishRecording(false) else startRecording()
                 AssistantMenuAction.CANCEL_AUDIO -> cancelRecording(true)
-                AssistantMenuAction.CROP -> captureNew(ScreenshotMode.CROP)
+                AssistantMenuAction.CROP -> captureNew(ScreenshotMode.CROP, cropEntry = "menu")
                 AssistantMenuAction.SCROLL -> captureNew(ScreenshotMode.SCROLL)
                 AssistantMenuAction.LAST -> dispatchAction(AssistantActions.LAST)
                 AssistantMenuAction.PLAY -> playClip()
@@ -1217,7 +1231,7 @@ class AssistantService : Service() {
             capture(node, ScreenshotMode.SCREEN, reuse = true) { submit() }
         else submit()
     }
-    private fun captureNew(mode: ScreenshotMode, expectedScrollOwner: String? = null) {
+    private fun captureNew(mode: ScreenshotMode, expectedScrollOwner: String? = null, cropEntry: String = "shortcut") {
         if (!alive || AssistantPreview.overlays.active || selector != null || requestingConsent) return
         if (recordingActive) { toast("请先完成或取消录音"); return }
         if (gathering) { toast("正在取得画面，请稍候"); return }
@@ -1229,22 +1243,27 @@ class AssistantService : Service() {
             requestCaptureConsent(mode.action)
             return
         }
+        val cropTiming = if (BuildConfig.DEBUG && mode == ScreenshotMode.CROP) CropCaptureTiming(cropEntry) else null
         val node = fresh("photo")
-        capture(node, mode, reuse = false) { showPrepared(node, config.autoAsk("photo")) }
+        capture(node, mode, reuse = false, cropTiming = cropTiming) { showPrepared(node, config.autoAsk("photo")) }
     }
     private fun capture(
-        node: FloatingConversation, mode: ScreenshotMode, reuse: Boolean, after: () -> Unit,
+        node: FloatingConversation, mode: ScreenshotMode, reuse: Boolean,
+        cropTiming: CropCaptureTiming? = null, after: () -> Unit,
     ) {
         if(!alive || AssistantPreview.overlays.active || gathering || node.detached || nodes[node.kind]!==node)return
         val source = frames ?: run {
-            requestCaptureConsent(mode.action) { capture(node, mode, reuse, after) }
+            requestCaptureConsent(mode.action) { capture(node, mode, reuse, after = after) }
             return
         }
         val oldBounds=if(reuse)node.bounds else null;val oldSize=node.sourceSize;val oldRotation=node.rotation
         val rotation=screenRotation();val id=++captureEpoch
         if (!beginCapture(node)) { if (!reuse) closeWindow(node); return }
+        cropTiming?.overlaysRemovedAt = SystemClock.uptimeMillis()
         afterCaptureOverlayChange {
+            cropTiming?.frameRequestedAt = SystemClock.uptimeMillis()
             readCaptureFrame(node, source, id, reuse) { frame ->
+                cropTiming?.frameReceivedAt = SystemClock.uptimeMillis()
                 if (screenRotation() != rotation ||
                     (oldBounds != null && (oldSize != (frame.bitmap.width to frame.bitmap.height) || oldRotation != rotation))) {
                     frame.bitmap.recycle()
@@ -1254,8 +1273,8 @@ class AssistantService : Service() {
                     return@readCaptureFrame
                 }
                 if (!reuse) { node.bounds = null; node.sourceSize = null; node.rotation = null }
-                restoreAfterCapture()
-                if (mode == ScreenshotMode.CROP) showCrop(node, frame, rotation)
+                restoreAfterCapture(restoreBubble = mode != ScreenshotMode.CROP)
+                if (mode == ScreenshotMode.CROP) showCrop(node, frame, rotation, cropTiming?.let { it::firstDraw })
                 else {
                     node.frame = if (oldBounds == null) frame else frame.copy(bitmap = frame.bitmap.crop(oldBounds))
                     if (node.frame?.bitmap !== frame.bitmap) frame.bitmap.recycle()
@@ -1417,19 +1436,19 @@ class AssistantService : Service() {
         scrollPage = null
     }
 
-    private fun restoreAfterCapture(){
+    private fun restoreAfterCapture(restoreBubble: Boolean = true){
         releaseScrollCapture()
         frames?.cancelSnapshot()
         val restore=restoreCaptureWindows;restoreCaptureWindows=null
         gathering=false;captureOwner=null
         restore?.invoke()
         SubtitleOverlayController.suspendForCapture(false)
-        showBubble()
+        if (restoreBubble) showBubble()
     }
 
-    private fun showCrop(node: FloatingConversation, frame: CapturedFrame, rotation: Int) {
+    private fun showCrop(node: FloatingConversation, frame: CapturedFrame, rotation: Int, onFirstDraw: (() -> Unit)?) {
         if (AssistantPreview.overlays.active) return
-        removeBubble();hideUnpinned();removeSelector()
+        hideUnpinned();removeSelector()
         lateinit var body: CropSelector
         val cancel: () -> Unit = {
             if (selector === body) {
@@ -1439,7 +1458,7 @@ class AssistantService : Service() {
                 applyPendingAppearance()
             }
         }
-        body = CropSelector(uiContext, frame.bitmap, config.cropConfirmation, onBack = cancel) { bounds ->
+        body = CropSelector(uiContext, frame.bitmap, config.cropConfirmation, onBack = cancel, onFirstDraw = onFirstDraw) { bounds ->
             if (selector === body && nodes[node.kind] === node) {
                 node.bounds = bounds
                 node.sourceSize = frame.bitmap.width to frame.bitmap.height

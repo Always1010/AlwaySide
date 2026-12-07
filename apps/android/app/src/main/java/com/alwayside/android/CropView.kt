@@ -126,6 +126,7 @@ internal class CropSelector(
     private val bitmap: Bitmap,
     private val confirmation: CropConfirmation,
     private val onBack: () -> Unit,
+    private var onFirstDraw: (() -> Unit)? = null,
     useSelection: (PixelCrop) -> Unit,
 ) : FrameLayout(context) {
     private val edgeGap = context.dp(8)
@@ -213,6 +214,13 @@ internal class CropSelector(
             confirm.translationX = position.left.toFloat()
             confirm.translationY = position.top.toFloat()
         }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val callback = onFirstDraw ?: return
+        onFirstDraw = null
+        callback()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
