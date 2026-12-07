@@ -4,13 +4,16 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import kotlin.math.abs
 
@@ -117,6 +120,7 @@ internal class CropSelector(
     private val onBack: () -> Unit,
     useSelection: (PixelCrop) -> Unit,
 ) : FrameLayout(context) {
+    private val edgeGap = context.dp(8)
     private val buttonSize = context.dp(48)
     private val actionRowHeight = context.dp(52)
     private val actionRow = FrameLayout(context).apply {
@@ -149,6 +153,12 @@ internal class CropSelector(
 
     init {
         setBackgroundColor(BACKGROUND)
+        setPadding(edgeGap, edgeGap, edgeGap, edgeGap)
+        setOnApplyWindowInsetsListener { _, insets ->
+            val safe = safeInsets(insets)
+            setPadding(safe.left + edgeGap, safe.top + edgeGap, safe.right + edgeGap, safe.bottom + edgeGap)
+            insets
+        }
         crop = CropView(context, bitmap, onDrag = { dragging ->
             if (!dragging) updateConfirmation()
             else if (confirmation == CropConfirmation.NEAR_RELEASE) confirm.visibility = INVISIBLE
@@ -161,22 +171,34 @@ internal class CropSelector(
             addView(actionRow, LayoutParams(LayoutParams.MATCH_PARENT, actionRowHeight, Gravity.TOP))
             addView(confirm, LayoutParams(buttonSize, buttonSize))
             updateConfirmation()
-            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            crop.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)
                     post { if (isAttachedToWindow) updateConfirmation() }
             }
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun safeInsets(insets: WindowInsets): Insets = if (Build.VERSION.SDK_INT >= 30) {
+        insets.getInsets(WindowInsets.Type.systemGestures() or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+    } else {
+        val cutout = insets.displayCutout
+        val cutoutInsets = Insets.of(cutout?.safeInsetLeft ?: 0, cutout?.safeInsetTop ?: 0,
+            cutout?.safeInsetRight ?: 0, cutout?.safeInsetBottom ?: 0)
+        Insets.max(Insets.max(insets.systemGestureInsets, insets.systemWindowInsets), cutoutInsets)
+    }
+
     private fun updateConfirmation() {
         if (confirmation == CropConfirmation.ON_RELEASE) return
         val selection = crop.selection
-        val nearby = if (confirmation == CropConfirmation.NEAR_RELEASE && selection != null && width > 0 && height > 0) {
+        val safeWidth = width - paddingLeft - paddingRight
+        val safeHeight = height - paddingTop - paddingBottom
+        val nearby = if (confirmation == CropConfirmation.NEAR_RELEASE && selection != null && safeWidth > 0 && safeHeight > 0) {
             // Test against the full canvas even when a fallback row is already showing.
-            val display = Geometry.fit(bitmap.width, bitmap.height, width, height)
+            val display = Geometry.fit(bitmap.width, bitmap.height, safeWidth, safeHeight)
             val box = Geometry.displayBounds(selection.pixels, display, bitmap.width, bitmap.height)
             Geometry.cropButtonPosition(box, selection.endsAtRight, selection.endsAtBottom,
-                width, height, buttonSize, context.dp(8))
+                safeWidth, safeHeight, buttonSize, edgeGap)
         } else null
         val docked = confirmation == CropConfirmation.TOP_RIGHT || (selection != null && nearby == null)
         val top = if (docked) actionRowHeight else 0
