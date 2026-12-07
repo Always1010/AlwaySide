@@ -42,7 +42,7 @@ internal class CropView(
         endDrag()
     }
 
-    private fun selectionOnView(): Bounds? {
+    fun selectionOnView(): Bounds? {
         val fit = area ?: return null
         val selected = selection ?: return null
         return Geometry.displayBounds(selected.pixels, fit, bitmap.width, bitmap.height)
@@ -132,7 +132,7 @@ internal class CropSelector(
                 setPadding(context.dp(16), 0, 0, 0)
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        visibility = GONE
+        visibility = if (confirmation == CropConfirmation.TOP_RIGHT) VISIBLE else GONE
     }
     private lateinit var crop: CropView
     private val confirm = context.iconButton(R.drawable.ic_line_check, "使用选区") {
@@ -148,7 +148,8 @@ internal class CropSelector(
         insetRight = context.dp(4)
         insetTop = context.dp(9)
         insetBottom = context.dp(9)
-        visibility = GONE
+        isEnabled = false
+        visibility = INVISIBLE
     }
 
     init {
@@ -166,15 +167,14 @@ internal class CropSelector(
         }, onSelected = { bounds ->
             if (confirmation == CropConfirmation.ON_RELEASE) useSelection(bounds)
         })
-        addView(crop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        if (confirmation != CropConfirmation.ON_RELEASE) {
+        addView(crop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            if (confirmation == CropConfirmation.TOP_RIGHT) topMargin = actionRowHeight
+        })
+        if (confirmation == CropConfirmation.TOP_RIGHT)
             addView(actionRow, LayoutParams(LayoutParams.MATCH_PARENT, actionRowHeight, Gravity.TOP))
-            addView(confirm, LayoutParams(buttonSize, buttonSize))
-            updateConfirmation()
-            crop.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)
-                    post { if (isAttachedToWindow) updateConfirmation() }
-            }
+        if (confirmation != CropConfirmation.ON_RELEASE) {
+            addView(confirm, LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.LEFT))
+            crop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateConfirmation() }
         }
     }
 
@@ -189,36 +189,21 @@ internal class CropSelector(
     }
 
     private fun updateConfirmation() {
-        if (confirmation == CropConfirmation.ON_RELEASE) return
         val selection = crop.selection
-        val safeWidth = width - paddingLeft - paddingRight
-        val safeHeight = height - paddingTop - paddingBottom
-        val nearby = if (confirmation == CropConfirmation.NEAR_RELEASE && selection != null && safeWidth > 0 && safeHeight > 0) {
-            // Test against the full canvas even when a fallback row is already showing.
-            val display = Geometry.fit(bitmap.width, bitmap.height, safeWidth, safeHeight)
-            val box = Geometry.displayBounds(selection.pixels, display, bitmap.width, bitmap.height)
-            Geometry.cropButtonPosition(box, selection.endsAtRight, selection.endsAtBottom,
-                safeWidth, safeHeight, buttonSize, edgeGap)
-        } else null
-        val docked = confirmation == CropConfirmation.TOP_RIGHT || (selection != null && nearby == null)
-        val top = if (docked) actionRowHeight else 0
-        val cropLayout = crop.layoutParams as LayoutParams
-        if (cropLayout.topMargin != top) {
-            cropLayout.topMargin = top
-            crop.layoutParams = cropLayout
+        val position = when (confirmation) {
+            CropConfirmation.ON_RELEASE -> return
+            CropConfirmation.TOP_RIGHT -> CropButtonPosition(
+                (crop.width - buttonSize).coerceAtLeast(0), (actionRowHeight - buttonSize) / 2)
+            CropConfirmation.NEAR_RELEASE -> if (selection != null) crop.selectionOnView()?.let { box ->
+                Geometry.cropButtonPosition(box, selection.endsAtRight, selection.endsAtBottom,
+                    crop.width, crop.height, buttonSize, edgeGap)
+            } else null
         }
-        actionRow.visibility = if (docked) VISIBLE else GONE
         confirm.isEnabled = selection != null
-        confirm.visibility = if (docked || nearby != null) VISIBLE else GONE
-        confirm.layoutParams = LayoutParams(buttonSize, buttonSize,
-            Gravity.TOP or (if (nearby == null) Gravity.END else Gravity.LEFT)).apply {
-            if (nearby == null) {
-                topMargin = (actionRowHeight - buttonSize) / 2
-                marginEnd = context.dp(8)
-            } else {
-                topMargin = nearby.top
-                leftMargin = nearby.left
-            }
+        confirm.visibility = if (position != null) VISIBLE else INVISIBLE
+        if (position != null) {
+            confirm.translationX = position.left.toFloat()
+            confirm.translationY = position.top.toFloat()
         }
     }
 

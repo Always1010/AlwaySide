@@ -22,21 +22,37 @@ class GeometryTest {
         assertNull(Geometry.crop(Bounds(10f,10f,20f,20f),display,2000,1000))
     }
 
-    @Test fun cropConfirmationFollowsEitherReleaseCornerOutsideSelection() {
+    @Test fun cropConfirmationFitsInsideEachReleaseCornerOfLargeSelection() {
         val selected = Bounds(30f, 100f, 270f, 350f)
-        assertEquals(CropButtonPosition(244, 358),
-            Geometry.cropButtonPosition(selected, true, true, 300, 480, 48, 8))
-        assertEquals(CropButtonPosition(8, 44),
-            Geometry.cropButtonPosition(selected, false, false, 300, 480, 48, 8))
+        assertEquals(CropButtonPosition(214, 294), cropButton(selected, right = true, bottom = true))
+        assertEquals(CropButtonPosition(38, 294), cropButton(selected, right = false, bottom = true))
+        assertEquals(CropButtonPosition(214, 108), cropButton(selected, right = true, bottom = false))
+        assertEquals(CropButtonPosition(38, 108), cropButton(selected, right = false, bottom = false))
     }
 
-    @Test fun edgeToEdgeSelectionUsesAnActionRowAndKeepsOriginalPixels() {
-        val full = PixelCrop(0, 0, 1080, 2400)
-        val fullDisplay = Geometry.fit(1080, 2400, 360, 800)
-        assertNull(Geometry.cropButtonPosition(
-            Geometry.displayBounds(full, fullDisplay, 1080, 2400), true, true, 360, 800, 48, 8))
-        val reducedDisplay = Geometry.fit(1080, 2400, 360, 748)
-        assertEquals(full, Geometry.crop(Geometry.displayBounds(full, reducedDisplay, 1080, 2400),
-            reducedDisplay, 1080, 2400))
+    @Test fun smallSelectionPutsConfirmationAboveOrBelowTheReleaseCorner() {
+        val selected = Bounds(30f, 100f, 130f, 200f)
+        assertEquals(CropButtonPosition(106, 208), cropButton(selected, right = true, bottom = true))
+        assertEquals(CropButtonPosition(6, 208), cropButton(selected, right = false, bottom = true))
+        assertEquals(CropButtonPosition(106, 44), cropButton(selected, right = true, bottom = false))
+        assertEquals(CropButtonPosition(6, 44), cropButton(selected, right = false, bottom = false))
     }
+
+    @Test fun insideConfirmationRequiresBothRoomAndNoMoreThanFifteenPercentCoverage() {
+        assertEquals(CropButtonPosition(154, 140), cropButton(Bounds(50f, 100f, 210f, 196f)))
+        assertEquals(CropButtonPosition(186, 203), cropButton(Bounds(50f, 100f, 210f, 195f)))
+        assertEquals(CropButtonPosition(252, 168), cropButton(Bounds(0f, 100f, 300f, 160f)))
+    }
+
+    @Test fun confirmationUsesFixedFallbackOrderWithinTheSafeArea() {
+        assertEquals(CropButtonPosition(0, 208), cropButton(Bounds(2f, 100f, 80f, 200f), right = false))
+        assertEquals(CropButtonPosition(252, 344), cropButton(Bounds(250f, 400f, 299f, 480f)))
+        assertEquals(CropButtonPosition(163, 432), cropButton(Bounds(115f, 0f, 155f, 480f)))
+        assertEquals(CropButtonPosition(48, 432), cropButton(Bounds(0f, 0f, 40f, 480f), right = false))
+        assertEquals(CropButtonPosition(252, 0),
+            Geometry.cropButtonPosition(Bounds(0f, 0f, 300f, 60f), true, true, 300, 100, 48, 8))
+    }
+
+    private fun cropButton(selection: Bounds, right: Boolean = true, bottom: Boolean = true) =
+        Geometry.cropButtonPosition(selection, right, bottom, 300, 480, 48, 8)
 }
