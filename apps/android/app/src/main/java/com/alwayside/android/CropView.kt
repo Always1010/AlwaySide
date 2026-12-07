@@ -15,7 +15,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.widget.FrameLayout
-import kotlin.math.abs
 
 internal fun Bitmap.crop(bounds: PixelCrop): Bitmap =
     Bitmap.createBitmap(this, bounds.x, bounds.y, bounds.width, bounds.height)
@@ -27,10 +26,9 @@ internal class CropView(
     private val onSelected: (PixelCrop) -> Unit,
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val imageRect = RectF()
     private var area: Bounds? = null
-    private var drag: Bounds? = null
-    private var startX = 0f
-    private var startY = 0f
+    private var drag: CropDrag? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     var selection: CropSelection? = null
         private set
@@ -39,6 +37,7 @@ internal class CropView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         area = if (w > 0 && h > 0) Geometry.fit(bitmap.width, bitmap.height, w, h) else null
+        area?.let { imageRect.set(it.left, it.top, it.right, it.bottom) }
         endDrag()
     }
 
@@ -53,14 +52,17 @@ internal class CropView(
         val fit = area ?: return
         paint.style = Paint.Style.FILL
         paint.color = INK
-        canvas.drawBitmap(bitmap, null, RectF(fit.left, fit.top, fit.right, fit.bottom), paint)
-        val bounds = drag ?: selectionOnView() ?: return
+        canvas.drawBitmap(bitmap, null, imageRect, paint)
+        paint.color = 0x3318202C
+        val bounds = drag?.preview ?: selectionOnView()
+        if (bounds == null || bounds.width == 0f || bounds.height == 0f) {
+            canvas.drawRect(imageRect, paint)
+            return
+        }
         val left = minOf(bounds.left, bounds.right)
         val top = minOf(bounds.top, bounds.bottom)
         val right = maxOf(bounds.left, bounds.right)
         val bottom = maxOf(bounds.top, bounds.bottom)
-        if (left == right || top == bottom) return
-        paint.color = 0x3D18202C
         canvas.drawRect(fit.left, fit.top, fit.right, top, paint)
         canvas.drawRect(fit.left, bottom, fit.right, fit.bottom, paint)
         canvas.drawRect(fit.left, top, left, bottom, paint)
@@ -81,18 +83,21 @@ internal class CropView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (x != event.x || y != event.y) return false
-                startX = x
-                startY = y
-                drag = Bounds(x, y, x, y)
+                drag = CropDrag(x, y, touchSlop)
                 parent?.requestDisallowInterceptTouchEvent(true)
-                onDrag(true)
             }
-            MotionEvent.ACTION_MOVE -> if (drag != null) drag = Bounds(startX, startY, x, y)
+            MotionEvent.ACTION_MOVE -> drag?.let {
+                val hadPreview = it.preview != null
+                it.moveTo(x, y)
+                if (!hadPreview && it.preview != null) onDrag(true)
+            }
             MotionEvent.ACTION_UP -> {
-                val bounds = if (drag != null && maxOf(abs(x - startX), abs(y - startY)) > touchSlop)
-                    Geometry.crop(Bounds(startX, startY, x, y), fit, bitmap.width, bitmap.height) else null
-                if (bounds != null) selection = CropSelection(bounds, x >= startX, y >= startY)
-                endDrag()
+                val released = drag?.selectionAt(x, y)
+                val bounds = released?.let { Geometry.crop(it, fit, bitmap.width, bitmap.height) }
+                if (released != null && bounds != null) {
+                    selection = CropSelection(bounds, released.right >= released.left, released.bottom >= released.top)
+                }
+                endDrag(selectionChanged = bounds != null)
                 if (bounds != null) {
                     performClick()
                     onSelected(bounds)
@@ -100,14 +105,17 @@ internal class CropView(
             }
             MotionEvent.ACTION_CANCEL -> endDrag()
         }
-        invalidate(); return true
+        invalidate()
+        return true
     }
 
-    private fun endDrag() {
-        if (drag == null) return
+    private fun endDrag(selectionChanged: Boolean = false) {
+        val hadPreview = drag?.preview != null
         drag = null
-        onDrag(false)
-        invalidate()
+        if (hadPreview || selectionChanged) {
+            onDrag(false)
+            invalidate()
+        }
     }
 
     override fun performClick(): Boolean { super.performClick(); return true }

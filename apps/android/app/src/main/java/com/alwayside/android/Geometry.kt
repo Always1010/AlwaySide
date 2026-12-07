@@ -1,9 +1,12 @@
 package com.alwayside.android
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+
+private const val MIN_CROP_SIDE = 8f
 
 internal data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     val width get() = right - left
@@ -12,6 +15,22 @@ internal data class Bounds(val left: Float, val top: Float, val right: Float, va
 internal data class PixelCrop(val x: Int, val y: Int, val width: Int, val height: Int)
 internal data class CropSelection(val pixels: PixelCrop, val endsAtRight: Boolean, val endsAtBottom: Boolean)
 internal data class CropButtonPosition(val left: Int, val top: Int)
+
+internal class CropDrag(private val x: Float, private val y: Float, private val touchSlop: Int) {
+    var preview: Bounds? = null
+        private set
+
+    fun moveTo(endX: Float, endY: Float) {
+        preview = if (preview == null) selectionAt(endX, endY) else Bounds(x, y, endX, endY)
+    }
+
+    fun selectionAt(endX: Float, endY: Float): Bounds? {
+        val width = abs(endX - x)
+        val height = abs(endY - y)
+        if (width < MIN_CROP_SIDE || height < MIN_CROP_SIDE || maxOf(width, height) <= touchSlop) return null
+        return Bounds(x, y, endX, endY)
+    }
+}
 
 internal object Geometry {
     fun fit(imageWidth: Int, imageHeight: Int, viewWidth: Int, viewHeight: Int): Bounds {
@@ -27,7 +46,7 @@ internal object Geometry {
         val t = max(min(selection.top, selection.bottom), display.top)
         val r = min(max(selection.left, selection.right), display.right)
         val b = min(max(selection.top, selection.bottom), display.bottom)
-        if (r-l < 8 || b-t < 8) return null
+        if (r-l < MIN_CROP_SIDE || b-t < MIN_CROP_SIDE) return null
         val x = floor((l-display.left) / display.width * width).toInt().coerceIn(0,width-1)
         val y = floor((t-display.top) / display.height * height).toInt().coerceIn(0,height-1)
         val endX = ceil((r-display.left) / display.width * width).toInt().coerceIn(x+1,width)

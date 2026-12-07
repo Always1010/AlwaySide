@@ -22,6 +22,22 @@ class GeometryTest {
         assertNull(Geometry.crop(Bounds(10f,10f,20f,20f),display,2000,1000))
     }
 
+    @Test fun newDragKeepsOldPreviewUntilItCanFormASelection() {
+        val drag = CropDrag(100f, 100f, touchSlop = 16)
+        drag.moveTo(110f, 110f)
+        assertNull(drag.preview)
+        assertNull(drag.selectionAt(110f, 110f))
+        drag.moveTo(140f, 104f)
+        assertNull(drag.preview)
+        drag.moveTo(70f, 80f)
+        assertEquals(Bounds(100f, 100f, 70f, 80f), drag.preview)
+
+        drag.moveTo(100f, 80f)
+        assertEquals(Bounds(100f, 100f, 100f, 80f), drag.preview)
+        assertNull(drag.selectionAt(100f, 80f))
+        assertEquals(Bounds(100f, 100f, 135f, 80f), drag.selectionAt(135f, 80f))
+    }
+
     @Test fun cropConfirmationFitsInsideEachReleaseCornerOfLargeSelection() {
         val selected = Bounds(30f, 100f, 270f, 350f)
         assertEquals(CropButtonPosition(214, 294), cropButton(selected, right = true, bottom = true))
