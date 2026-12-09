@@ -12,8 +12,8 @@ android {
         applicationId = "com.alwayside.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = releaseVersionCode.orNull?.toInt() ?: 1009000
-        versionName = releaseVersionName.orNull ?: "1.9.0"
+        versionCode = releaseVersionCode.orNull?.toInt() ?: 1010000
+        versionName = releaseVersionName.orNull ?: "1.10.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
