@@ -36,14 +36,13 @@ internal class SubtitleOverlayWindow(
         typeface = android.graphics.Typeface.DEFAULT; setLineSpacing(0f, 1.3f)
     }
     private val englishText = context.label("", 14f, true).apply {
-        typeface = android.graphics.Typeface.DEFAULT; setLineSpacing(0f, 1.3f); setPadding(0, context.dp(7), 0, 0)
+        typeface = android.graphics.Typeface.DEFAULT; setLineSpacing(0f, 1.3f)
     }
-    private val scroll = ScrollView(context).apply {
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(context.dp(15), context.dp(10), context.dp(15), context.dp(7))
-            addView(chineseText); addView(englishText)
-        })
+    private val lines = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(context.dp(15), context.dp(10), context.dp(15), context.dp(7))
+        addView(chineseText); addView(englishText)
     }
+    private val scroll = ScrollView(context).apply { addView(lines) }
     private val clock = context.label("", 11f, true).apply { textSize = 11f }
     private val status = context.label("", 11f, true).apply { textSize = 10f }
     private val chinese: MaterialButton
@@ -117,6 +116,7 @@ internal class SubtitleOverlayWindow(
         }
         chineseText.visibility = if (mode == SubtitleDisplay.ENGLISH || chineseValue.isEmpty()) View.GONE else View.VISIBLE
         englishText.visibility = if (mode == SubtitleDisplay.CHINESE || englishValue.isEmpty()) View.GONE else View.VISIBLE
+        lines.layoutSubtitleLines(chineseText, englishText, reading.order())
         if (previousPlaying != playing) {
             previousPlaying = playing
             play.icon = context.prototypeIcon(if (playing) R.drawable.ic_line_pause else R.drawable.ic_line_play)

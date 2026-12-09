@@ -8,6 +8,15 @@ internal enum class SubtitleDisplay(val title: String) {
     BILINGUAL("双语"), CHINESE("中文"), ENGLISH("英文"), OFF("关闭");
 }
 
+internal enum class SubtitleOrder(val title: String) {
+    CHINESE_FIRST("中文在上"), ENGLISH_FIRST("英文在上");
+
+    fun <T> lines(chinese: T, english: T): Pair<T, T> = when (this) {
+        CHINESE_FIRST -> chinese to english
+        ENGLISH_FIRST -> english to chinese
+    }
+}
+
 internal data class SubtitleCue(val id: Int, val startMs: Long, val endMs: Long, val text: String)
 
 /** Only non-secret reproducibility metadata is persisted. Times always refer to the original recording. */

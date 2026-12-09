@@ -40,13 +40,17 @@ internal class SubtitleOverlayState {
             SubtitleDisplay.OFF -> language
         }
 
-        fun text(bundle: SubtitleBundle, index: Int, mode: SubtitleDisplay): String {
+        fun text(bundle: SubtitleBundle, index: Int, mode: SubtitleDisplay,
+                 order: SubtitleOrder = SubtitleOrder.CHINESE_FIRST): String {
             val cue = bundle.cues.getOrNull(index) ?: return ""
             val chinese = bundle.translations[cue.id].orEmpty().ifBlank { "中文尚未完成" }
             return when (mode) {
                 SubtitleDisplay.CHINESE -> chinese
                 SubtitleDisplay.ENGLISH -> cue.text
-                SubtitleDisplay.BILINGUAL -> "$chinese\n${cue.text}"
+                SubtitleDisplay.BILINGUAL -> {
+                    val (upper, lower) = order.lines(chinese, cue.text)
+                    "$upper\n$lower"
+                }
                 SubtitleDisplay.OFF -> ""
             }
         }

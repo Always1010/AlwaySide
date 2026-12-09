@@ -43,6 +43,7 @@ internal class SubtitleDisplaySettings(
     }
     private val themeButtons = mutableMapOf<SubtitleOverlayTheme, LinearLayout>()
     private val swatches = mutableMapOf<SubtitleOverlayTheme, View>()
+    private val orderButtons = mutableMapOf<SubtitleOrder, MaterialButton>()
     private val sentenceButtons = mutableMapOf<SubtitleSegmentation, MaterialButton>()
     private var themeValue: android.widget.TextView? = null
     private var colorValue: android.widget.TextView? = null
@@ -62,6 +63,10 @@ internal class SubtitleDisplaySettings(
                 }, LinearLayout.LayoutParams(0, dp(48), 1f))
                 addView(iconButton(R.drawable.ic_line_close, "收起设置") { finish(); onClose() }.compact(36))
             })
+            content.addView(settingLabel("双语字幕顺序", 13f).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(-1, dp(36)))
+            addChoices(SubtitleOrder.entries, orderButtons, SubtitleOrder::title, reading::saveOrder)
             if (floatingPreferences != null) addThemes()
             addSlider("字幕字号", 12f, 32f, { font.toFloat() }, { it.roundToInt().toString() }) { font = it.roundToInt(); preview() }
             if (floatingPreferences != null) addSlider("背景不透明度", 0f, 100f, { opacity.toFloat() }, { "${it.roundToInt()}%" }) {
@@ -77,22 +82,14 @@ internal class SubtitleDisplaySettings(
                     explanation.visibility = if (explanation.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 }.compact(32))
             })
-            content.addView(LinearLayout(this).apply {
-                setPadding(dp(3), dp(3), dp(3), dp(3)); background = card(SURFACE, dp(10).toFloat())
-                SubtitleSegmentation.entries.forEach { value ->
-                    val button = textButton(value.title).apply {
-                        setOnClickListener { save { reading.saveSegmentation(value) }; refreshChoices() }
-                    }
-                    sentenceButtons[value] = button
-                    addView(button, LinearLayout.LayoutParams(0, dp(38), 1f))
-                }
-            })
+            addChoices(SubtitleSegmentation.entries, sentenceButtons, SubtitleSegmentation::title, reading::saveSegmentation)
             content.addView(explanation)
             content.addView(LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(textButton("恢复默认外观").apply { setOnClickListener {
                     font = 17; opacity = 90; selectedTheme = SubtitleOverlayTheme.SYSTEM; custom = SubtitleAppearance.DEFAULT_CUSTOM
                     save { reading.saveSegmentation(SubtitleSegmentation.SENTENCE) }
+                    save { reading.saveOrder(SubtitleOrder.CHINESE_FIRST) }
                     persist(); refreshChoices(); refreshSliders(); preview()
                 } }, LinearLayout.LayoutParams(0, dp(44), 1f))
                 if (onResetWindow != null) addView(textButton("重置浮窗位置").apply {
@@ -102,6 +99,20 @@ internal class SubtitleDisplaySettings(
             content.addView(settingLabel("✓ 设置自动保存", 11f, true))
         }
         refreshChoices()
+    }
+
+    private fun <T> addChoices(values: List<T>, buttons: MutableMap<T, MaterialButton>,
+        title: (T) -> String, select: (T) -> Unit) = with(context) {
+        content.addView(LinearLayout(this).apply {
+            setPadding(dp(3), dp(3), dp(3), dp(3)); background = card(SURFACE, dp(10).toFloat())
+            values.forEach { value ->
+                val button = textButton(title(value)).apply {
+                    setOnClickListener { save { select(value) }; refreshChoices() }
+                }
+                buttons[value] = button
+                addView(button, LinearLayout.LayoutParams(0, dp(38), 1f))
+            }
+        })
     }
 
     private fun addThemes() = with(context) {
@@ -204,8 +215,13 @@ internal class SubtitleDisplaySettings(
         customRow?.visibility = if (selectedTheme == SubtitleOverlayTheme.CUSTOM) View.VISIBLE else View.GONE
         if (selectedTheme != SubtitleOverlayTheme.CUSTOM) colorControls?.visibility = View.GONE
         colorValue?.text = String.format(java.util.Locale.ROOT, "#%06X", custom and 0xFFFFFF)
-        sentenceButtons.forEach { (value, button) ->
-            val selected = reading.segmentation() == value
+        updateSelection(orderButtons, reading.order())
+        updateSelection(sentenceButtons, reading.segmentation())
+    }
+
+    private fun <T> updateSelection(buttons: Map<T, MaterialButton>, selectedValue: T) {
+        buttons.forEach { (value, button) ->
+            val selected = selectedValue == value
             button.isSelected = selected
             button.backgroundTintList = ColorStateList.valueOf(if (selected) BACKGROUND else android.graphics.Color.TRANSPARENT)
             button.setTextColor(if (selected) ACCENT else MUTED)

@@ -1,5 +1,7 @@
 package com.alwayside.android
 
+import android.view.View
+import android.widget.LinearLayout
 import kotlin.math.pow
 
 internal enum class SubtitleOverlayTheme(val title: String) {
@@ -8,6 +10,14 @@ internal enum class SubtitleOverlayTheme(val title: String) {
 
 internal data class SubtitlePalette(val background: Int, val text: Int, val muted: Int,
     val border: Int, val accent: Int, val selected: Int)
+
+internal fun LinearLayout.layoutSubtitleLines(chinese: View, english: View, order: SubtitleOrder) {
+    val (upper, lower) = order.lines(chinese, english)
+    if (getChildAt(0) != upper) bringChildToFront(lower)
+    val gap = if (upper.visibility == View.VISIBLE && lower.visibility == View.VISIBLE) context.dp(7) else 0
+    upper.setPadding(0, 0, 0, 0)
+    lower.setPadding(0, gap, 0, 0)
+}
 
 internal object SubtitleAppearance {
     const val DEFAULT_CUSTOM = 0xFF183B35.toInt()

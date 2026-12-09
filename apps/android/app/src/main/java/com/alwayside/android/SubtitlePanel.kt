@@ -295,25 +295,33 @@ internal class SubtitlePanel(
             holder.english.textSize = if (displayMode == SubtitleDisplay.ENGLISH) font else font * .85f
             holder.chinese.visibility = if (displayMode == SubtitleDisplay.ENGLISH) View.GONE else View.VISIBLE
             holder.english.visibility = if (displayMode == SubtitleDisplay.CHINESE) View.GONE else View.VISIBLE
-            holder.english.setPadding(0, if (displayMode == SubtitleDisplay.BILINGUAL) activity.dp(7) else 0, 0, 0)
+            val order = reading.order()
+            holder.lines.layoutSubtitleLines(holder.chinese, holder.english, order)
             holder.root.background = if (position == activeIndex) card(TONAL_SURFACE, activity.dp(12).toFloat()) else activity.touchFeedback()
-            holder.root.contentDescription = "${time(cue.startMs)} ${if (displayMode == SubtitleDisplay.ENGLISH) cue.text else holder.chinese.text}"
+            val primaryText = when (displayMode) {
+                SubtitleDisplay.ENGLISH -> cue.text
+                SubtitleDisplay.BILINGUAL -> order.lines(holder.chinese.text, holder.english.text).first
+                else -> holder.chinese.text
+            }
+            holder.root.contentDescription = "${time(cue.startMs)} $primaryText"
             return holder.root
         }
     }
-    private data class CueViews(val root: LinearLayout, val time: TextView, val chinese: TextView, val english: TextView)
+    private data class CueViews(val root: LinearLayout, val time: TextView, val lines: LinearLayout,
+        val chinese: TextView, val english: TextView)
     private fun createCue(): CueViews {
         val stamp = label("", 11f, true)
         val chinese = label("", 17f).apply { typeface = android.graphics.Typeface.DEFAULT; setLineSpacing(0f, 1.3f) }
         val english = label("", 14f, true).apply { typeface = android.graphics.Typeface.DEFAULT; setLineSpacing(0f, 1.3f) }
+        val lines = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL; addView(chinese); addView(english)
+        }
         val row = LinearLayout(activity).apply {
             gravity = Gravity.TOP; setPadding(activity.dp(12), activity.dp(14), activity.dp(12), activity.dp(14))
             addView(stamp, LinearLayout.LayoutParams(activity.dp(42), -2).apply { topMargin = activity.dp(3) })
-            addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL; addView(chinese); addView(english)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        return CueViews(row, stamp, chinese, english).also { row.tag = it }
+        return CueViews(row, stamp, lines, chinese, english).also { row.tag = it }
     }
 
     private fun showSettings() {

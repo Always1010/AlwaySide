@@ -96,6 +96,10 @@ class SubtitleOverlayStateTest {
         assertEquals("你好", SubtitleOverlayState.text(bundle, 0, chinese))
         assertEquals("Hello", SubtitleOverlayState.text(bundle, 0, english))
         assertEquals("你好\nHello", SubtitleOverlayState.text(bundle, 0, both))
+        val englishFirst = SubtitleOrder.ENGLISH_FIRST
+        assertEquals("Hello\n你好", SubtitleOverlayState.text(bundle, 0, both, englishFirst))
+        assertEquals("你好", SubtitleOverlayState.text(bundle, 0, chinese, englishFirst))
+        assertEquals("Hello", SubtitleOverlayState.text(bundle, 0, english, englishFirst))
         assertEquals("", SubtitleOverlayState.text(bundle, -1, both))
         assertEquals("", SubtitleOverlayState.text(bundle, 1, both))
     }
