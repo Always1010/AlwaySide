@@ -5,6 +5,7 @@ AlwaySide 是一款可自定义的 Android 悬浮 AI 助手。你可以截取屏
 [![下载 APK](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-APK-3DDC84?style=plastic&logo=android&logoColor=white)](https://github.com/Always1010/AlwaySide/releases/latest)
 [![Release](https://img.shields.io/github/v/release/Always1010/AlwaySide?style=plastic&logo=github)](https://github.com/Always1010/AlwaySide/releases/latest)
 [![Android 10+](https://img.shields.io/badge/Android-10%2B-3DDC84?style=plastic&logo=android&logoColor=white)](apps/android/app/build.gradle.kts)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=plastic)](LICENSE)
 
 [使用说明](docs/usage.md)
 
@@ -66,3 +67,7 @@ API 密钥加密保存在本机。提问时，相关文字、截图或录音会�
 - [完整使用说明](docs/usage.md)：API 配置、权限、截图与录音操作、常见问题。
 - [图片、音频与会话](docs/ai-media-context.md)：媒体发送、对话上下文和本地保存规则。
 - [构建与开发](apps/android/README.md)：开发环境、本地构建和 GitHub Release 流程。
+
+## 开源协议
+
+AlwaySide 采用 [MIT License](LICENSE) 开源。第三方组件和素材遵循各自的许可协议。
